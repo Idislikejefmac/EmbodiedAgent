@@ -34,7 +34,7 @@ from ..transport.protocol import now_us
 from . import sim_assets
 from .base import (MAX_EDGE_PX_RANGE, MAX_POSE_RATE_HZ, Body, BodyError, BodyUnavailable, check_real,
                    check_whole)
-from .streams import AUDIO_QUEUE, POSE_QUEUE, BodyStream, Fanout, Subscription, spawn_stream
+from .streams import AUDIO_EVENT_EVERY, AUDIO_QUEUE, POSE_QUEUE, BodyStream, Fanout, Subscription, spawn_stream
 from .types import (ADAPTER_EVENT_NAMES, IDENTIFIER, AudioChunk, BodyEvent, BodyStatus, Capability, ClockSync, Image, NavGoal, Pose,
                     TrackingState, quaternion_from_heading)
 
@@ -46,7 +46,6 @@ def new_frame_id() -> str:
     return f"sim-{uuid.uuid4().hex}"
 
 CHUNK_S = 0.080  # microphone chunk length, as on the wire (80 ms)
-AUDIO_EVENT_EVERY = 25  # a body.audio event for the first chunk and every 25th (2 s), not every chunk
 ALL_CAPABILITIES = frozenset(Capability)
 
 Place = tuple[tuple[float, float, float], float]  # (position in metres, heading in radians)

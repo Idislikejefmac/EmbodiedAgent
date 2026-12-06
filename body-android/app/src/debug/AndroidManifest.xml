@@ -1,13 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug builds only: the adb test hook. Callers need android.permission.DUMP, a
-     signature|privileged|development permission: the adb shell holds it, as can preinstalled privileged
-     apps and any app that declares it and is granted it with `adb shell pm grant`. Ordinary installed
-     apps cannot obtain it on their own. Release builds do not contain this receiver. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<!-- Debug builds only.
+     1. The adb test hook. Callers need android.permission.DUMP, a signature|privileged|development
+        permission: the adb shell holds it, as can preinstalled privileged apps and any app that declares it
+        and is granted it with `adb shell pm grant`. Ordinary installed apps cannot obtain it on their own.
+        Release builds do not contain this receiver.
+     2. The microphone (P2-02). Release builds have neither the permission nor the capture code until
+        on-screen pairing replaces the debug PAIR command (protocol/v0.md section 10). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application>
         <receiver
             android:name=".DebugCommandReceiver"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+        <!-- The link service also holds the microphone while the brain listens. -->
+        <service
+            android:name=".LinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|microphone"
+            tools:replace="android:foregroundServiceType" />
     </application>
 </manifest>

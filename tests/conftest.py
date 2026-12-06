@@ -47,7 +47,7 @@ def pytest_addoption(parser):
                      help="ALSO run tests marked real_vendor (they need ANTHROPIC_API_KEY and spend real money within "
                           "their own small cap; see tests/test_real_vendor.py)")
     parser.addoption("--run-real-model", action="store_true",
-                     help="ALSO run tests marked real_model (they load the downloaded speech models from data/models/stt; local only, no network)")
+                     help="ALSO run tests marked real_model (they load the downloaded speech models from data/models/stt or the voice-activity model from data/models/vad; local only, no network)")
     parser.addoption("--trace-out", metavar="PATH", help="write collected test ids, markers and docstrings "
                                                          "as JSON for tools/trace.py")
 

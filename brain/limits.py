@@ -90,6 +90,14 @@ QUAT_NORM_TOL = 1e-3  # a unit quaternion's norm may differ from 1 by this much,
 EVENT_QUEUE = 256  # body event stream, drop oldest. Existing.
 POSE_QUEUE = 16  # body pose stream, drop oldest. Existing.
 AUDIO_QUEUE = 64  # body audio stream, drop oldest. Existing.
+AUDIO_IN_START_RETRY_S = 2.0  # a body that refused or did not answer start_audio_in (or stop_audio_in) is asked
+#   again after this long while a stream is open (P2-02); each further failure doubles the wait. Provisional.
+AUDIO_IN_START_RETRY_MAX_S = 30.0  # ... up to this. A `mic_state` event saying the body is no longer muted asks
+#   again at once (P2-02). Provisional.
+AUDIO_IN_UNWANTED_STOP_AFTER = 25  # microphone chunks (2 s) with no stream open before the body is told to stop
+#   again (P2-02). Provisional.
+AUDIO_IN_UNWANTED_CLOSE_AFTER = 100  # such chunks (8 s) before the link is closed: a body that streams its
+#   microphone unasked is not trusted (T-P2-02-012). Provisional.
 POSE_WAIT_S = 2.0  # get_pose tool waits this long for a pose. Existing.
 DEFAULT_MAX_EDGE_PX = 640  # capture_image tool default (the catalogue's default). Existing.
 MAX_ARGS_BYTES = 64 * 1024  # tool arguments as JSON; also the per-string and per-name cap. Existing.
@@ -198,14 +206,17 @@ CRASH_FILES_KEPT = 20  # crash reports kept in data/crash.
 PROFILE_NAME_MAX_CHARS = 32  # a profile name: a letter, then letters, digits, _ or - (also keeps folder names short).
 PROFILE_PORT_FIRST = 8766  # `profile create` picks the first port from here that no other profile (or the root config) uses.
 PROFILES_MAX = 100  # profiles listed or scanned for ports; more folders than this are ignored (a bound, not a goal).
+MIC_CHECK_MAX_S = 600  # `mic-check --seconds`: the card's acceptance run is 5 minutes; twice that is the most.
+MIC_CHECK_SILENT_PEAK = 2  # a listen whose loudest sample (s16 units) is at most this heard only digital silence.
 # ---- A.6 speech to text, local engine (P2-04 STT half; docs/stt.md). Provisional unless marked Appendix A. -------
 AUDIO_IN_RATE_HZ = 16_000  # the STT gate takes ONLY 16 kHz mono s16le (Appendix A.5; the wire allows 8 to 192 kHz).
-UTTERANCE_MAX_S = 15  # one utterance, forced cut (Appendix A.5; plan P2-03). More audio is refused, never trimmed.
+UTTERANCE_MAX_S = 30  # one utterance, forced cut (Jeff, DEC-050, 6 Dec 2026: "raise the cap to 30 seconds"; was 15). More audio is refused, never trimmed.
 UTTERANCE_MIN_MS = 300  # an utterance shorter than this is a click or a cough: a clean empty result (Appendix A.5).
-UTTERANCE_MAX_BYTES = UTTERANCE_MAX_S * AUDIO_IN_RATE_HZ * 2  # 480,000 bytes of mono s16le: the buffer never exceeds this.
-STT_CHUNKS_MAX = 2_000  # chunks fed to one utterance (188 nominal 80 ms chunks fit in 15 s): a flood of tiny ones stops here.
-STT_MAX_CHARS = 2_000  # one transcript after cleaning (Appendix A.5 STT_MAX_CHARS; 15 s of speech is far less).
-STT_DECODE_TIMEOUT_S = 20.0  # hard limit on one decode: a 15 s utterance on base.en or small.en CPU takes a few seconds.
+UTTERANCE_MAX_BYTES = UTTERANCE_MAX_S * AUDIO_IN_RATE_HZ * 2  # 960,000 bytes of mono s16le: the buffer never exceeds this.
+STT_CHUNKS_MAX = 2_000  # chunks fed to one utterance (375 nominal 80 ms chunks fit in 30 s): a flood of tiny ones stops here.
+ECHO_SPEAK_MAX_CHARS = 2_000  # mic-check --echo: the whole spoken line, "I heard: ..." included (speak_local text maxLength).
+STT_MAX_CHARS = 2_000 # one transcript after cleaning (Appendix A.5 STT_MAX_CHARS; 30 s of speech is far less).
+STT_DECODE_TIMEOUT_S = 20.0  # hard limit on one decode, which must cover a 30 s utterance (the cap, UTTERANCE_MAX_S). A 30 s decode on the CPU fallback (base.en or small.en) has NOT been measured.
 STT_PENDING_MAX = 2  # decodes admitted at once: one running and one waiting; the next gets SttBusy (bounded queue).
 STT_BEAM_SIZE = 1  # greedy decoding: fastest, deterministic with temperature 0; measured against beam 5 in docs/stt.md.
 STT_NO_SPEECH_MAX = 0.6  # Whisper's own rule: a segment with no_speech_prob above this AND a weak avg_logprob is dropped.
@@ -227,4 +238,31 @@ STT_WARM_TIMEOUT_S = 45.0  # the GPU warm-up decode may take this long (measured
 STT_WARM_AUDIO_S = 1.0  # warm-up audio: this many seconds of synthetic low-level noise (enough to run the encoder once).
 STT_WARM_LEVEL = 0.01  # warm-up noise amplitude (float32 samples, full scale 1.0): far too quiet to be taken for speech.
 STT_GPU_REASON_MAX_CHARS = 100  # a GPU failure reason kept for health and events (cut here; control characters removed).
-STT_WAV_MAX_BYTES = 1024**2  # `stt-check` refuses a WAV file larger than this before reading it (15 s is 480 kB).
+STT_WAV_MAX_BYTES = 1024**2  # `stt-check` refuses a WAV file larger than this before reading it (30 s is 960 kB).
+# ---- A.7 voice activity and the utterance segmenter (P2-03; docs/vad.md). Provisional unless marked. -------------
+VAD_START_THRESHOLD = 0.5  # Silero speech probability at or above which a frame is speech (Silero's own default).
+VAD_END_THRESHOLD = 0.35  # ... and below which it is silence again (Silero's default: start minus 0.15). Between: no change.
+VAD_END_SILENCE_MS = 500  # hands-free only: this much silence ends an utterance. Provisional, DEC-051 open for hands-free
+#   (with push-to-talk no silence ends an utterance: Jeff, 6 Dec 2026, "continue listening until that button is released").
+VAD_PRE_ROLL_MS = 300  # audio kept from before the start (press or first speech frame), so the first syllable is not cut.
+PTT_TAIL_MS = 250  # push-to-talk: audio kept after the release, as people let go while the last syllable still sounds (G3); adds this much to release-to-text latency.
+SEGMENT_GAP_MAX_MS = 500  # a hole in `seq` longer than this (lost chunks) ends an open utterance; a shorter one is bridged.
+SEGMENT_STALL_S = 1.0  # no audio for this long while an utterance is open (live only): it is ended, never left open.
+SEGMENT_NOMINAL_CHUNK_MS = 80  # the length a lost chunk is counted at when a hole is measured, at least (the phone sends 80 ms);
+#   a short or empty chunk after a hole never makes a long hole look short.
+SEGMENT_SEQ_RESTART_CHUNKS = 4  # this many chunks in a row whose `seq` is not above the last on the same stream: the
+#   body's counter restarted. The stream is treated as broken (the open utterance ends) and followed again.
+VAD_MODEL_MAX_BYTES = 16 * 1024**2  # the Silero ONNX model file (2.2 MB); a larger file is refused before it is read.
+VAD_WHEEL_MAX_BYTES = 32 * 1024**2  # the pinned silero-vad wheel (7.2 MB) the fetch tool extracts the model from.
+VAD_LOCK_MAX_BYTES = 16 * 1024  # data/models/vad/lock.json, checked before it is parsed.
+
+# Speech to text: vocabulary hints and the per-utterance retry (P2-04 steps 7 and 8, docs/stt.md "Vocabulary hints").
+STT_HINTS_MAX = 50  # hints passed to the engine for one decode (names and places); a longer list is refused, not trimmed.
+STT_HINT_MAX_CHARS = 40  # one hint: a name or a place, one to STT_HINT_MAX_WORDS words.
+STT_HINT_MAX_WORDS = 4  # words in one hint ("Los Angeles" is two).
+STT_HINTS_FILE_MAX_BYTES = 8 * 1024  # <data dir>/stt_hints.txt, checked before it is read.
+STT_HINTS_JOINED_MAX_BYTES = 200  # the hints joined by spaces, in UTF-8 bytes. faster-whisper 1.2.1 silently cuts its
+#   `hotwords` to 223 tokens (max_length // 2 - 1); a token is at least one byte, so this many bytes always fits whole.
+#   A longer list is refused, not trimmed.
+STT_UTTERANCE_TIMEOUT_S = STT_DECODE_TIMEOUT_S + 5.0  # one attempt at one utterance, as the caller sees it (a backstop over the engine's own limit; assumes a warm engine).
+STT_UTTERANCE_ATTEMPTS = 2  # the first try and one retry; then the body says "I didn't catch that."

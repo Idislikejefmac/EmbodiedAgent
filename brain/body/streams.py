@@ -28,6 +28,7 @@ from ..obs.supervisor import run_with_restarts
 
 log = logging.getLogger("brain.body.streams")
 _DROP_REPORTED_AT = (1, 10, 100, 1000, 10_000, 100_000)  # a queue.drop event at these drop counts only
+AUDIO_EVENT_EVERY = 25  # a body.audio event for the first chunk and every 25th (2 s), not every chunk
 
 
 class BodyStream[T](Protocol):
@@ -150,10 +151,12 @@ def spawn_stream[T](maxsize: int, produce: Callable[[Subscription[T]], Coroutine
 
 class Fanout[T]:
     """Publishes each item to every current subscriber. Items published before a subscription began
-    are not replayed to it."""
+    are not replayed to it. `on_change`, if given, is called after a subscriber joins or leaves (so the
+    owner can switch the source on for the first one and off after the last)."""
 
-    def __init__(self, name: str = "events") -> None:
+    def __init__(self, name: str = "events", on_change: Callable[[], None] | None = None) -> None:
         self.name = name
+        self._on_change = on_change
         self._subs: list[Subscription[T]] = []
         self._closed = False
 
@@ -166,11 +169,15 @@ class Fanout[T]:
             sub._end()
         else:
             self._subs.append(sub)
+            if self._on_change is not None:
+                self._on_change()
         return sub
 
     def _remove(self, sub: Subscription[T]) -> None:
         if sub in self._subs:
             self._subs.remove(sub)
+            if self._on_change is not None:
+                self._on_change()
 
     def publish(self, item: T) -> None:
         for sub in list(self._subs):

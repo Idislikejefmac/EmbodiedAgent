@@ -189,8 +189,8 @@ def test_the_utterance_may_be_exactly_15_seconds_and_not_one_sample_more(engine:
     assert r.duration_s == pytest.approx(UTTERANCE_MAX_S)
 
 
-def test_15_seconds_is_480000_bytes() -> None:
-    assert UTTERANCE_MAX_BYTES == 480_000 == UTTERANCE_MAX_S * AUDIO_IN_RATE_HZ * 2
+def test_30_seconds_is_960000_bytes() -> None:
+    assert UTTERANCE_MAX_BYTES == 960_000 == UTTERANCE_MAX_S * AUDIO_IN_RATE_HZ * 2
 
 
 def test_many_tiny_chunks_up_to_the_count_limit_then_refused(engine: Any) -> None:

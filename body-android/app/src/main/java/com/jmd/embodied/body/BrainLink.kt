@@ -58,6 +58,7 @@ object BrainLink {
     private const val ECHO_STALL_MS = 15_000L
     private const val SPEECH_INIT_WAIT_MS = 1_000L  // the brain wants the hello within 2 s of connecting
     private const val SPEECH_INIT_POLL_MS = 50L
+    private const val MIC_LOG_EVERY = 125L  // a debug log line every 10 s of audio
     const val POKE_MIN_INTERVAL_MS = 3_000L
     private val BASE_CAPABILITIES = listOf("event", "echo")
 
@@ -68,6 +69,11 @@ object BrainLink {
         fun onState(state: State, detail: String)
         fun onLog(line: String)
         fun onEcho(running: Boolean) {}
+        /**
+         * The microphone changed. [live] is true exactly while the recorder is open (sound is being captured
+         * for the brain); [muted] is the switch on this phone; [note] is one line of explanation.
+         */
+        fun onMic(live: Boolean, muted: Boolean, note: String) {}
     }
 
     @Volatile var state = State.STOPPED; private set
@@ -132,6 +138,15 @@ object BrainLink {
     private val peerErrors = ArrayDeque<Long>()
     private val pokeLimiter = RateLimiter(POKE_MIN_INTERVAL_MS)
     private var helloOfferedSpeech = false
+    private var helloOfferedMic = false
+    private val mic = MicStream(firstStreamId = MicStream.firstStreamId(System.currentTimeMillis()))
+    private var micSource: MicSource? = null
+    private var micInfo: MicInfo? = null
+    private var micMuted = false
+    @Volatile private var pttHeld = false
+    /** True exactly while the recorder is open. The screen's ON/OFF button shows this and nothing else. */
+    @Volatile var micLive = false; private set
+    @Volatile var micNote = ""; private set
 
     // ---- public API (any thread) ----
 
@@ -143,6 +158,7 @@ object BrainLink {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EmbodiedBody:link").apply { setReferenceCounted(false) }
         }
         token = LinkSettings.loadToken(ctx)
+        micMuted = LinkSettings.loadMuted(ctx)
         AndroidSpeech.onUsableChanged = { usable -> post { onSpeechUsableChanged(usable) } }
         AndroidSpeech.acquire(ctx)  // starts the text-to-speech engine; the hello offers speak_local only if it is usable
         if (token == null) {
@@ -183,6 +199,48 @@ object BrainLink {
                 log("poke sent")
             }
         }
+    }
+
+    /**
+     * The mute switch (P2-02 step 7). Muting stops capture at once and is remembered across restarts; the brain
+     * cannot undo it (`start_audio_in` is refused with `busy` while muted). Unmuting resumes a stream the brain
+     * is still asking for, as a new stream.
+     */
+    fun setMuted(context: Context, muted: Boolean) = post {
+        LinkSettings.saveMuted(context.applicationContext, muted)
+        if (appContext == null) appContext = context.applicationContext
+        micMuted = muted
+        mic.switchChanged()  // a new mute episode, or the end of one
+        if (muted) {
+            stopCapture("switched off on the phone")
+        } else if (micSource == null && mic.requested && phase == Phase.READY) {
+            startCapture()?.let { log("mic: could not resume: $it") }
+        }
+        sayMicState(if (muted) "muted" else "unmuted")
+    }
+
+    /** The screen opened: read the saved switch and report the microphone's state to the listeners. */
+    fun showMicState(context: Context) = post {
+        if (appContext == null) appContext = context.applicationContext
+        if (!started) micMuted = LinkSettings.loadMuted(context.applicationContext)
+        showMic()
+    }
+
+    /** Push-to-talk (P2-02 step 6): a level carried on every chunk while the button is held. It gates nothing here. */
+    fun setPtt(held: Boolean) {
+        if (pttHeld == held) return
+        pttHeld = held
+        post { log("mic: push-to-talk ${if (held) "held" else "released"}") }
+    }
+
+    /** The microphone permission was just granted: reconnect once so the hello can offer `audio_in`. */
+    fun micPermissionChanged() = post {
+        val ctx = appContext ?: return@post
+        if (started && phase != Phase.OPENING && !helloOfferedMic && MicFactory.usable(ctx)) {
+            log("mic: permission granted after the hello: reconnecting to offer audio_in")
+            drop("microphone permission granted", reconnectNow = true)
+        }
+        showMic()
     }
 
     /** Debug builds only: shorten the give-up time for the next run (5 s to 3 min); reset by stop. */
@@ -282,15 +340,17 @@ object BrainLink {
         maxBinary = BinaryFrame.MAX_DATA.toLong()
         lastRxMs = SystemClock.elapsedRealtime()
         val speechUsable = AndroidSpeech.usable
-        val capabilities = SpeechController.helloCapabilities(BASE_CAPABILITIES, speechUsable)
+        val micUsable = appContext?.let { MicFactory.usable(it) } ?: false
+        val capabilities = MicStream.helloCapabilities(SpeechController.helloCapabilities(BASE_CAPABILITIES, speechUsable), micUsable)
         helloOfferedSpeech = speechUsable
+        helloOfferedMic = micUsable
         val payload = JSONObject()
             .put("role", "body")
             .put("software", "embodied-body/${BuildConfigInfo.versionName(appContext)}")
             .put("versions", JSONArray(listOf(Protocol.VERSION)))
             .put("boot_id", bootId)
             .put("capabilities", JSONArray(capabilities))
-            .put("commands", JSONArray(Protocol.IMPLEMENTED_COMMANDS))
+            .put("commands", JSONArray(MicStream.helloCommands(Protocol.IMPLEMENTED_COMMANDS, micUsable)))
             .put("auth", JSONObject().put("nonce", LinkAuth.newNonce()))
         helloId = sendCritical("hello", payload) ?: return
         transcript = mutableListOf(LinkAuth.digest(lastSentText))
@@ -301,6 +361,9 @@ object BrainLink {
     private fun teardown(closeCode: Int?, reason: String) {
         gen++ // ignore any further callbacks from the old socket
         if (phase == Phase.READY) logClockSummary()
+        stopCapture("link down")  // the microphone never outlives the connection that asked for it
+        mic.reset()
+        showMic()
         val old = ws
         ws = null
         if (old != null) {
@@ -481,8 +544,10 @@ object BrainLink {
         return true
     }
 
-    private fun sendError(e: Protocol.ProtocolException) {
-        Log.w(TAG, "refused: ${e.code} (reply_to=${e.replyTo}, fatal=${e.fatal}${if (e.silent) ", not answered" else ""}): ${Protocol.quote(e.message)}")
+    /** Answer with an error. [quiet]: an expected, repeated refusal already logged once; logged at debug only. */
+    private fun sendError(e: Protocol.ProtocolException, quiet: Boolean = false) {
+        val line = "refused: ${e.code} (reply_to=${e.replyTo}, fatal=${e.fatal}${if (e.silent) ", not answered" else ""}): ${Protocol.quote(e.message)}"
+        if (quiet) Log.d(TAG, line) else Log.w(TAG, line)
         if (!e.silent) {
             sendCritical("error", JSONObject().put("code", e.code).put("message", e.message ?: "")
                 .put("fatal", e.fatal), replyTo = e.replyTo)
@@ -711,11 +776,153 @@ object BrainLink {
                     if (level >= 0 && scale > 0) result.put("battery_pct", level * 100 / scale)
                     result.put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
                 }
+                if (helloOfferedMic) result.put("mic", micStateJson())
                 sendCritical("ack", JSONObject().put("status", "ok").put("result", result), replyTo = id)
                 log("command get_status answered")
             }
+            "start_audio_in" -> when {
+                !helloOfferedMic ->
+                    sendError(Protocol.ProtocolException("not_implemented", "this body offered no microphone", replyTo = id))
+                micMuted -> {
+                    // The brain asks again while it listens (backing off): say so once per mute, not every time.
+                    val first = mic.refusedWhileMuted()
+                    if (first) log("command start_audio_in refused: the microphone is muted here (said once until it is unmuted)")
+                    sendError(Protocol.ProtocolException("busy", "the microphone is muted on the body", replyTo = id), quiet = !first)
+                }
+                else -> {
+                    stopCapture("restarted by the brain")
+                    mic.requested = true
+                    val problem = startCapture()
+                    if (problem != null) {
+                        mic.requested = false
+                        log("command start_audio_in failed: $problem")
+                        sendError(Protocol.ProtocolException("internal", "the microphone could not be opened", replyTo = id))
+                    } else {
+                        sendCritical("ack", JSONObject().put("status", "ok")
+                            .put("result", JSONObject().put("stream_id", mic.streamId)), replyTo = id)
+                    }
+                    sayMicState("start_audio_in")
+                }
+            }
+            "stop_audio_in" -> {
+                mic.requested = false
+                stopCapture("stopped by the brain")
+                sendCritical("ack", JSONObject().put("status", "ok"), replyTo = id)
+                if (helloOfferedMic) sayMicState("stop_audio_in")
+            }
             else -> sendError(Protocol.ProtocolException("not_implemented", "$name is allowlisted but not built yet", replyTo = id))
         }
+    }
+
+    // ---- microphone (P2-02): captured only while connected, asked for by the brain and not muted ----
+
+    /** Open the microphone as a new stream. Returns null, or why it could not be opened. */
+    private fun startCapture(): String? {
+        val ctx = appContext ?: return "no context"
+        val source = MicFactory.create(ctx) ?: return "no usable microphone (permission, or this build has none)"
+        val sid = mic.begin()
+        val myGen = gen
+        try {
+            micInfo = source.start(
+                { data, firstSampleUs ->
+                    val ptt = pttHeld
+                    post { if (myGen == gen) onMicChunk(sid, data, firstSampleUs, ptt) }
+                },
+                { why -> post { if (myGen == gen && sid == mic.streamId && mic.capturing) onMicEnded(why) } },
+                { silenced -> post { if (myGen == gen) onMicSilenced(sid, silenced) } },
+            )
+        } catch (e: RuntimeException) {
+            mic.end()
+            source.stop()
+            return "${e.javaClass.simpleName}: ${e.message}"
+        }
+        micSource = source
+        log("mic: stream $sid; ${micInfo?.detail}")
+        showMic()
+        return null
+    }
+
+    /** Close the recorder. The screen says OFF only after the recorder has been told to stop. */
+    private fun stopCapture(why: String) {
+        val source = micSource
+        if (source != null) {
+            micSource = null
+            source.stop()
+            if (mic.droppedHere > 0) log("mic: ${mic.droppedHere} chunks of stream ${mic.streamId} were not sent (link too slow)")
+            log("mic: capture stopped ($why)")
+        }
+        purgeMicAudio()
+        mic.end()
+        showMic()
+    }
+
+    /** Capture ended: audio still waiting in our send queue is not sent (what OkHttp already holds, at most
+     * about AUDIO_IN_MAX_QUEUED_CHUNKS, cannot be taken back). */
+    private fun purgeMicAudio() {
+        val n = sendQueue?.purge("audio_in") ?: 0
+        if (n > 0) log("mic: $n waiting chunks dropped (capture stopped)")
+    }
+
+    private fun onMicEnded(why: String) {
+        micSource?.stop()
+        micSource = null
+        purgeMicAudio()
+        mic.end()
+        log("mic: capture ended by itself: $why")
+        sayMicState("ended")
+    }
+
+    /** The phone started or stopped silencing the stream: tell the brain, once per change. */
+    private fun onMicSilenced(sid: Int, silenced: Boolean) {
+        if (!mic.silenced(sid, silenced)) return
+        log(if (silenced) "mic: the phone is blocking the microphone (stream $sid gets silence)" else "mic: the phone no longer blocks the microphone")
+        if (phase != Phase.READY) return
+        sendCritical("event", JSONObject().put("name", "mic_blocked")
+            .put("data", JSONObject().put("stream_id", sid).put("blocked", silenced)))
+    }
+
+    private fun onMicChunk(sid: Int, data: ByteArray, firstSampleUs: Long, ptt: Boolean) {
+        if (phase != Phase.READY) return
+        // Count what OkHttp holds unsent too: handing a chunk to it is not sending it (MicStream.next).
+        val h = mic.next(sid, data.size / 2, firstSampleUs, ws?.queueSize() ?: 0L) ?: return
+        if (h.seq % MIC_LOG_EVERY == 0L) Log.d(TAG, "mic: stream ${h.streamId} chunk ${h.seq} ptt=$ptt")
+        val payload = JSONObject()
+            .put("stream_id", h.streamId).put("seq", h.seq).put("encoding", "pcm_s16le")
+            .put("sample_rate", Limits.AUDIO_IN_SAMPLE_RATE_HZ).put("channels", 1)
+            .put("byte_length", data.size).put("ptt", ptt)
+        val queued = sendBulk("audio_in", payload, data, ts = h.tsUs,
+            onWritten = { mic.settled(sid) }, onDropped = { mic.settled(sid) })
+        if (!queued) mic.settled(sid)
+    }
+
+    private fun micStateJson(): JSONObject = JSONObject()
+        .put("capturing", mic.capturing).put("muted", micMuted).put("requested", mic.requested)
+        .put("stream_id", mic.streamId)
+        .put("echo_canceller", micInfo?.echoCanceller ?: JSONObject.NULL)
+        .put("noise_suppressor", micInfo?.noiseSuppressor ?: JSONObject.NULL)
+
+    /** Tell the brain (a `mic_state` event) and the screen what the microphone is doing now. */
+    private fun sayMicState(cause: String) {
+        if (phase == Phase.READY && helloOfferedMic) {
+            sendCritical("event", JSONObject().put("name", "mic_state").put("data", micStateJson().put("cause", cause)))
+        }
+        showMic()
+    }
+
+    private fun showMic() {
+        val ctx = appContext
+        val live = micSource != null  // the recorder is open: this, and only this, is ON
+        val note = when {
+            live -> "The brain is listening. Tap to turn it off."
+            !MicFactory.BUILT -> "This build has no microphone."
+            micMuted -> "Blocked here: the brain cannot turn it on. Tap to allow."
+            ctx == null || !MicFactory.usable(ctx) -> "No microphone permission yet (asked for when you connect)."
+            else -> "Not listening. It turns on (red) when the brain listens. Tap to block."
+        }
+        micLive = live
+        micNote = note
+        val muted = micMuted
+        listeners.forEach { safely { it.onMic(live, muted, note) } }
     }
 
     /** speak_local: validateFromBrain already refused bad payloads (bad_payload); this hands the text to the speech queue. */

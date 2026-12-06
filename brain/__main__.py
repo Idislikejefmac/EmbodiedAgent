@@ -1,4 +1,4 @@
-"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check].
+"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check].
 
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
@@ -20,6 +20,11 @@ body-check: start a body (--body sim or phone), call every agent tool through th
 chaos: the chaos and boundary test harness (tools/chaos/README.md): --quick, --full, --seed N.
 stt-check: transcribe one 16 kHz mono 16-bit WAV file with the local speech model (docs/stt.md): text, decode time,
     real-time factor. Local only: it never uses the network.
+mic-check: listen to a body's microphone for some seconds (--body sim or phone): chunks, loss, level. With
+    --transcribe (at most UTTERANCE_MAX_S, 30 s) the local speech model also prints what was said. With --segment
+    push-to-talk or hands-free the voice-activity segmenter (docs/vad.md) prints each utterance as it starts and
+    ends (and --transcribe then decodes each the moment it ends, while listening continues). Add --echo and the body
+    speaks "I heard: <words>" (or "I heard nothing.") after each decode; no model call. Nothing is written to disk.
 
 Every command runs under the egress guard (brain/egress.py): only the destinations in config.toml
 [egress] can be reached, plus loopback ports this process listens on. `probe` may also dial the
@@ -46,7 +51,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__, obs
 from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
-from .limits import (BODY_CHECK_WAIT_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
+from .limits import (BODY_CHECK_WAIT_MAX_S, MIC_CHECK_MAX_S, UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
                      LOG_FILE_MAX_BYTES, PORT_MAX, PORT_MIN)
 from .logsafe import CapRecordSize
 from .obs.events import COMPONENTS, LEVELS
@@ -498,6 +503,153 @@ def stt_check(args: argparse.Namespace, config: Config) -> int:
         engine.close()
 
 
+def mic_check(args: argparse.Namespace, config: Config) -> int:
+    """`mic-check [--body sim|phone] [--seconds N] [--transcribe]`: card P2-02's listening check
+    (brain/voice/miccheck.py). The audio is measured in memory and never written to disk (DEC-023)."""
+    from .body import NotSupported, create_body
+    from .limits import UTTERANCE_MAX_BYTES
+    from .voice.miccheck import LiveDecoder, listen, make_echo
+    from .voice.segmenter import Mode, Segmenter, SegmentEvent, Settings, UtteranceEnded
+    from .voice.vad import SileroVad, VadUnavailable
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s", stream=sys.stdout)
+    segment = getattr(args, "segment", None)  # absent in callers built before --segment
+    echo = getattr(args, "echo", False)
+    if echo and not (segment and args.transcribe):
+        print("mic-check: --echo needs --segment and --transcribe (it speaks what each utterance was decoded to)")
+        return EXIT_REFUSED
+    if args.transcribe and not segment and args.seconds > UTTERANCE_MAX_S:
+        print(f"mic-check: --transcribe takes at most {UTTERANCE_MAX_S} seconds (one utterance) unless --segment "
+              "splits the listen into utterances")
+        return EXIT_REFUSED
+    seg: Segmenter | None = None
+    decoder: LiveDecoder | None = None
+    if segment:
+        try:
+            seg = Segmenter(SileroVad(), Settings(mode=Mode(segment.replace("-", "_"))), id_prefix="mic")
+        except VadUnavailable as e:
+            print(f"mic-check: the voice-activity model cannot be used: {e}")
+            return EXIT_REFUSED
+
+    def show(events: list[SegmentEvent]) -> None:
+        for ev in events:
+            if isinstance(ev, UtteranceEnded):
+                print(f"  {ev.utterance_id} ended: {ev.reason.value}, {'kept' if ev.kept else 'too short, dropped'}"
+                      f"{', FORCED at the cap' if ev.forced else ''}; {ev.held_ms} ms held, {ev.speech_ms} ms speech, "
+                      f"{ev.lost_chunks} chunks lost")
+                if ev.audio is not None and decoder is not None:
+                    decoder.submit(ev.utterance_id, ev.audio.chunks())  # decoded now, while listening goes on
+            else:
+                print(f"  {ev.utterance_id} started ({ev.trigger.value})")
+
+    def on_chunk(chunk: Any) -> None:
+        if seg is not None:
+            show(seg.push(chunk))
+    kind = args.body or config.body.kind
+    token = None
+    if kind == "phone":
+        token, problem = load_token(config)
+        if token is None:
+            print(problem)
+            return EXIT_REFUSED
+    try:
+        body = create_body(kind, config, token=token)
+    except ValueError as e:
+        print(e)
+        return EXIT_REFUSED
+
+    async def go() -> int:
+        nonlocal decoder
+        engine = None
+        try:
+            if seg is not None and args.transcribe:
+                # Load and warm the speech model before listening, so the first utterance decodes fast.
+                from .voice.stt import LocalWhisperEngine, SttError
+
+                from .voice.hints import load_hints
+
+                try:
+                    engine = LocalWhisperEngine(config.stt, hints=load_hints(config.paths.data_dir))
+                except ValueError as e:
+                    print(f"mic-check: the vocabulary hints are refused: {e}")
+                    return 2
+                if engine.hints:
+                    print(f"{len(engine.hints)} vocabulary hints from the profile's data folder")
+                try:
+                    warm_ms = await engine.warm_async()  # never raises: None when the model could not be loaded
+                except SttError as e:
+                    print(f"speech to text could not run: {type(e).__name__}: {e}")
+                    return 1
+                if not engine.loaded:
+                    print(f"mic-check: the speech model {engine.config.model} could not be loaded, so nothing would be "
+                          "transcribed; not listening. Fetch it once with: python tools/fetch_stt_model.py")
+                    return 1
+                print(f"speech model {engine.config.model} on {engine.device_used}, "
+                      + ("warm" if warm_ms is not None else "loaded (the warm-up did not run; the first decode may be slow)"))
+                decoder = LiveDecoder(engine, on_text=make_echo(body) if echo else None, body=body)
+            async with body:
+                print(f"body: {body.name}; waiting up to {args.wait:g} s for it to connect")
+                if not await body.wait_connected(args.wait):
+                    print("mic-check: the body did not connect")
+                    return 1
+                print(f"listening for {args.seconds:g} s: speak now (the body's microphone must be allowed, not switched off)")
+                try:
+                    report = await listen(body, args.seconds, on_chunk=on_chunk,
+                                          on_idle=(lambda: show(seg.stall())) if seg is not None else None,
+                                          keep_bytes=UTTERANCE_MAX_BYTES if args.transcribe and seg is None else 0)
+                except NotSupported as e:
+                    print(f"mic-check: this body offers no microphone ({e}). On the phone: a debug build, the "
+                          "microphone permission granted, then Connect again")
+                    return 1
+                finally:
+                    if seg is not None:
+                        show(seg.end_of_stream())  # an utterance still open is ended and submitted here
+                drained = True
+                if decoder is not None:  # inside the body block: the last utterances can still be echoed or answered
+                    drained = await decoder.drain()  # wait for decodes still in flight
+            for line in report.lines():
+                print(line)
+            ok = report.chunks > 0 and not report.silent and drained
+            if decoder is None and args.transcribe and ok:
+                ok = await _transcribe([("mic-check", report.kept)], config)
+            print(f"mic-check: {'ok' if ok else 'PROBLEM'}")
+            return 0 if ok else 1
+        finally:
+            if engine is not None:
+                engine.close()
+
+    return asyncio.run(go())
+
+
+async def _transcribe(groups: list[tuple[str, list[Any]]], config: Config) -> bool:
+    """Print what the local speech model makes of each (utterance id, chunks) in `groups` (held in memory only).
+    False if it could not run."""
+    from .voice.hints import load_hints
+    from .voice.stt import LocalWhisperEngine, SttError
+
+    try:
+        engine = LocalWhisperEngine(config.stt, hints=load_hints(config.paths.data_dir))
+    except ValueError as e:
+        print(f"mic-check: the vocabulary hints are refused: {e}")
+        return False
+    try:
+        await engine.warm_async()
+        for uid, chunks in groups:
+            engine.start(uid)
+            for chunk in chunks:
+                engine.feed(chunk)
+            r = await engine.finish()
+            print(f"{uid}: speech model {engine.config.model} on {engine.device_used}: {r.duration_s:.1f} s decoded in "
+                  f"{r.decode_ms:.0f} ms" + (f" (empty: {r.empty_reason})" if r.empty_reason else ""))
+            print(f"{uid}: heard: {r.text}" if r.text else f"{uid}: heard: (no words)")
+    except SttError as e:
+        print(f"speech to text could not run: {type(e).__name__}: {e}")
+        return False
+    finally:
+        engine.close()
+    return True
+
+
 def chaos(argv: list[str]) -> int:
     """The chaos harness (tools/chaos, card X-01). It runs under a stricter guard than the brain itself:
     loopback only, no [egress] destination at all, installed before the harness is even imported."""
@@ -613,6 +765,21 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     bc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     bc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
+    mc = sub.add_parser("mic-check", help="listen to a body's microphone: chunks, loss, level; nothing is saved")
+    mc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
+    mc.add_argument("--seconds", type=_float_in_range(0.5, MIC_CHECK_MAX_S, "--seconds"), default=5.0,
+                    help=f"how long to listen, up to {MIC_CHECK_MAX_S} (300 is the card's acceptance run)")
+    mc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+                    help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
+    mc.add_argument("--transcribe", action="store_true",
+                    help=f"also print what the local speech model heard (at most {UTTERANCE_MAX_S} s, or each "
+                         "utterance with --segment; in memory only)")
+    mc.add_argument("--segment", choices=("push-to-talk", "hands-free"), default=None,
+                    help="also cut the audio into utterances with the voice-activity model (docs/vad.md) and print "
+                         "each start and end; push-to-talk: the body's button owns each utterance")
+    mc.add_argument("--echo", action="store_true",
+                    help="with --segment and --transcribe: the body speaks \"I heard: <words>\" after each utterance "
+                         "(no model call; hands-free may hear itself)")
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -625,7 +792,7 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                             "capped by [caps]; prints the cost after each turn")
     ch.add_argument("--quiet", action="store_true", help="do not show the live event trace")
     sc = sub.add_parser("stt-check", help="transcribe a 16 kHz mono 16-bit WAV file with the local speech model")
-    sc.add_argument("file", help="the WAV file (16 kHz, mono, 16-bit PCM, at most 15 s)")
+    sc.add_argument("file", help=f"the WAV file (16 kHz, mono, 16-bit PCM, at most {UTTERANCE_MAX_S} s)")
     sc.add_argument("--model", choices=STT_MODELS, default=None, help="default: config.toml [stt] model")
     sc.add_argument("--device", choices=STT_DEVICES, default=None, help="default: config.toml [stt] device")
     sc.add_argument("--compute-type", choices=STT_COMPUTE_TYPES, default=None, help="default: config.toml [stt] compute_type")
@@ -765,6 +932,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return chat(args, config)
     if args.cmd == "stt-check":
         return stt_check(args, config)
+    if args.cmd == "mic-check":
+        return mic_check(args, config)
     return info(config)
 
 

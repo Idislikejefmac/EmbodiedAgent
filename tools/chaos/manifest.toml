@@ -68,6 +68,7 @@ entry = [
   { id = "field.audio_in.byte_length", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.audio_in.channels", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.audio_in.encoding", kind = "field", card = "P0-05", boundary = "B1" },
+  { id = "field.audio_in.ptt", kind = "field", card = "P2-02", boundary = "B1" },
   { id = "field.audio_in.sample_rate", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.audio_in.seq", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.audio_in.stream_id", kind = "field", card = "P0-05", boundary = "B1" },
@@ -363,6 +364,7 @@ entry = [
 
   # ---- android_component ----
   { id = "android_component.debug.receiver.DebugCommandReceiver", kind = "android_component", card = "P0-05", boundary = "B12", exported = "true", permission = "android.permission.DUMP" },
+  { id = "android_component.debug.service.LinkService", kind = "android_component", card = "P2-02", boundary = "B12", exported = "false", permission = "" },
   { id = "android_component.main.activity.ArCheckActivity", kind = "android_component", card = "P0-05", boundary = "B12", exported = "false", permission = "" },
   { id = "android_component.main.activity.MainActivity", kind = "android_component", card = "P0-05", boundary = "B12", exported = "true", permission = "" },
   { id = "android_component.main.service.LinkService", kind = "android_component", card = "P0-05", boundary = "B12", exported = "false", permission = "" },
@@ -459,6 +461,10 @@ entry = [
   { id = "event_type.queue.drop", kind = "event_type", card = "X-02", boundary = "B10", status = "live" },
   { id = "event_type.sensitivity.decision", kind = "event_type", card = "X-02", boundary = "B10", status = "live" },
   { id = "event_type.speech.stt", kind = "event_type", card = "X-02", boundary = "B10", status = "live" },
+  { id = "event_type.speech.stt_retry", kind = "event_type", card = "P2-04", boundary = "B10", status = "live" },
+  { id = "event_type.speech.release_to_text", kind = "event_type", card = "P2-04", boundary = "B10", status = "live" },
+  { id = "event_type.speech.started", kind = "event_type", card = "P2-03", boundary = "B10", status = "live" },
+  { id = "event_type.speech.ended", kind = "event_type", card = "P2-03", boundary = "B10", status = "live" },
   { id = "event_type.speech.tts", kind = "event_type", card = "X-02", boundary = "B10", status = "reserved" },
   { id = "event_type.startup.refused", kind = "event_type", card = "X-02", boundary = "B10", status = "live" },
   { id = "event_type.startup.self_test", kind = "event_type", card = "X-02", boundary = "B10", status = "live" },
@@ -529,6 +535,14 @@ entry = [
   { id = "cli_arg.brain.stt-check.--profile", kind = "cli_arg", card = "P2-04", boundary = "B11" },
   { id = "cli_arg.brain.stt-check.file", kind = "cli_arg", card = "P2-04", boundary = "B11" },
   { id = "cli_command.brain.stt-check", kind = "cli_command", card = "P2-04", boundary = "B11" },
+  { id = "cli_command.brain.mic-check", kind = "cli_command", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--body", kind = "cli_arg", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--profile", kind = "cli_arg", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--seconds", kind = "cli_arg", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--transcribe", kind = "cli_arg", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--wait", kind = "cli_arg", card = "P2-02", boundary = "B11" },
+  { id = "cli_arg.brain.mic-check.--echo", kind = "cli_arg", card = "P2-04", boundary = "B11", note = "a flag; refused unless --segment and --transcribe are given" },
+  { id = "cli_arg.brain.mic-check.--segment", kind = "cli_arg", card = "P2-03", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
   { id = "config_key.stt", kind = "config_key", card = "P2-04", boundary = "B10" },
   { id = "config_key.stt.compute_type", kind = "config_key", card = "P2-04", boundary = "B10" },
   { id = "config_key.stt.cpu_threads", kind = "config_key", card = "P2-04", boundary = "B10" },
@@ -548,7 +562,12 @@ entry = [
   { id = "cli_arg.brain.stt-check.--compute-type", kind = "cli_arg", card = "P2-04", boundary = "B11" },
   { id = "cli_arg.brain.stt-check.--device", kind = "cli_arg", card = "P2-04", boundary = "B11" },
   { id = "env_var.PATH", kind = "env_var", card = "P2-04", boundary = "B11" },
+  { id = "file_site.brain/voice/hints.py:load_hints", kind = "file_site", card = "P2-04", boundary = "B10" },
   { id = "file_site.brain/voice/stt.py:cuda_dll_dirs", kind = "file_site", card = "P2-04", boundary = "B10" },
+  { id = "file_site.brain/voice/vadmodel.py:_read_capped", kind = "file_site", card = "P2-03", boundary = "B10" },
+  { id = "file_site.brain/voice/vadmodel.py:extract_from_wheel", kind = "file_site", card = "P2-03", boundary = "B10" },
+  { id = "file_site.brain/voice/vadmodel.py:load_verified_model", kind = "file_site", card = "P2-03", boundary = "B10" },
+  { id = "file_site.brain/voice/vadmodel.py:write_lock", kind = "file_site", card = "P2-03", boundary = "B10" },
 ]
 
 # ---- gate functions (docs/testing/00 section 4.4: E1a and E1b read this table) ---------------------------
@@ -772,6 +791,16 @@ card = "SYS"
 ids = ["android_component.*", "android_action.*"]
 card = "AND"
 reason = "needs a phone or emulator (Intents, services, permissions); planned as T-AND-009 intent fuzz, T-AND-010 permission enforcement and T-AND-012 flood chaos on the device; the parsers behind them are fuzzed by the Kotlin HostileCorpusTest"
+
+[[exempt]]
+ids = ["file_site.brain/voice/hints.py:load_hints"]
+card = "P2-04"
+reason = "reads one small user-owned text file (<data dir>/stt_hints.txt), size-capped and checked before it is read; every hostile form (control and invisible characters, injection text, over-long, too many, wrong encoding, a bad line) is covered by tests/test_stt_hints_retry.py; no experiment yet"
+
+[[exempt]]
+ids = ["file_site.brain/voice/vadmodel.py:*"]
+card = "P2-03"
+reason = "the Silero model store (size caps, pinned SHA-256, wheel extraction, lock file) is covered by tests/test_vad_model.py and the opt-in tests/test_vad_real_model.py; it follows the model_store design but has no chaos experiment yet (owed to P2-03)"
 
 # ---- limits: Appendix A name -> where it lives today -----------------------------------------------------
 # "module:ATTR" must import and be a number (checked); "spec:", "literal:" and "provisional" are text.

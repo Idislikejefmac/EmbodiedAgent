@@ -60,6 +60,24 @@ class SendQueue(
         return true
     }
 
+    /**
+     * Drop every queued item of [type] (microphone audio after a mute or stop: it must not keep flowing).
+     * Each counts as dropped and its onDrop runs. Items already handed to the socket cannot be taken back.
+     * Returns how many were dropped.
+     */
+    fun purge(type: String): Int {
+        val gone = pending.filter { it.type == type }
+        if (gone.isEmpty()) return 0
+        pending.removeAll { it.type == type }
+        for (item in gone) {
+            pendingBytes -= item.bytes
+            dropped++
+            droppedBytes += item.bytes
+            item.onDrop()
+        }
+        return gone.size
+    }
+
     /** Forget queued bulk (connection gone). Returns the items dropped. */
     fun clear(): List<Item> {
         val all = pending.toList()

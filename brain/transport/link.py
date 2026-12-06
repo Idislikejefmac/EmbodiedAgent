@@ -92,7 +92,8 @@ class Link:
         self._recent_set: set[int] = set()
         self._send_lock = asyncio.Lock()
         self._pending_heartbeats: dict[int, int] = {}  # heartbeat id -> our own send stamp (t0)
-        self._requests: dict[int, tuple[asyncio.Future[Received], frozenset[str]]] = {}
+        # request id -> (answer, expected answer types, error codes the caller expects and logs itself)
+        self._requests: dict[int, tuple[asyncio.Future[Received], frozenset[str], frozenset[str]]] = {}
         self._peer_errors: deque[float] = deque()
         self.max_peer_errors_per_min = max_peer_errors_per_min
         self._tasks: list[asyncio.Task[None]] = []
@@ -106,7 +107,8 @@ class Link:
     async def send(self, mtype: str, payload: dict[str, Any], *, reply_to: int | None = None,
                    data: bytes | None = None, other_ts: int | None = None, ts: int | None = None,
                    check: bool = True,
-                   _register: tuple[asyncio.Future[Received], frozenset[str], list[int]] | None = None) -> dict[str, Any]:
+                   _register: tuple[asyncio.Future[Received], frozenset[str], list[int], frozenset[str]] | None = None
+                   ) -> dict[str, Any]:
         """Send one message (and its binary frame, if any) atomically with the next id.
 
         The message is validated against v0 first (check=False only for tests that put bad messages on
@@ -142,7 +144,7 @@ class Link:
                     raise ValueError(f"{mtype} is over {p.MAX_TEXT_BYTES} bytes")
             self._next_id += 1
             if _register is not None:  # register before the bytes leave, so a fast answer cannot slip past
-                self._requests[msg_id] = (_register[0], _register[1])
+                self._requests[msg_id] = (_register[0], _register[1], _register[3])
                 _register[2].append(msg_id)
             self.last_sent_text = text
             try:
@@ -247,14 +249,19 @@ class Link:
         msg = r.msg
         mtype = msg["type"]
         reply_to = msg["reply_to"]
+        pending = self._requests.get(reply_to) if reply_to is not None else None
         if mtype == "error":
             self.stats.errors_received += 1
             pl = msg["payload"]
-            self.log.warning("peer error %s (reply_to=%s, fatal=%s): %r", pl["code"], reply_to,
-                             pl["fatal"], pl["message"])
-            obs.emit("link.peer_error", "the peer sent an error", code=pl["code"], fatal=pl["fatal"],
-                     reply_to=reply_to, role=self.role)
-        pending = self._requests.get(reply_to) if reply_to is not None else None
+            if pending is not None and not pl["fatal"] and pl["code"] in pending[2]:
+                # An answer the requester expects and reports itself (a muted microphone's `busy`): not news here.
+                self.log.debug("peer error %s (reply_to=%s, expected by the request): %r", pl["code"], reply_to,
+                               pl["message"])
+            else:
+                self.log.warning("peer error %s (reply_to=%s, fatal=%s): %r", pl["code"], reply_to,
+                                 pl["fatal"], pl["message"])
+                obs.emit("link.peer_error", "the peer sent an error", code=pl["code"], fatal=pl["fatal"],
+                         reply_to=reply_to, role=self.role)
         if pending is not None and (mtype == "error" or mtype in pending[1]):
             fut = self._requests.pop(reply_to)[0]
             if not fut.done():
@@ -305,19 +312,20 @@ class Link:
 
     async def request(self, mtype: str, payload: dict[str, Any], *, expect: tuple[str, ...] | str,
                       timeout: float = REQUEST_TIMEOUT_S,
-                      data: bytes | None = None) -> Received:
+                      data: bytes | None = None, expected_errors: tuple[str, ...] = ()) -> Received:
         """Send a message and wait for the peer's answer: a message of a type in `expect` (for example
         "ack", or "image" for capture_image) whose reply_to is its id, or an `error`.
 
         Raises RequestError for an `error` answer, TimeoutError, or LinkClosed if the connection drops.
         The answer is consumed here and does not reach the normal message handlers; a reply of any other
-        type is not taken as the answer.
+        type is not taken as the answer. A non-fatal `error` whose code is in `expected_errors` is logged
+        here at DEBUG only: the caller expects it and says so itself.
         """
         expect_set = frozenset((expect,) if isinstance(expect, str) else expect)
         fut = asyncio.get_running_loop().create_future()
         holder: list[int] = []
         try:
-            await self.send(mtype, payload, data=data, _register=(fut, expect_set, holder))
+            await self.send(mtype, payload, data=data, _register=(fut, expect_set, holder, frozenset(expected_errors)))
             return await asyncio.wait_for(fut, timeout)
         finally:
             if holder:
@@ -378,7 +386,7 @@ class Link:
         for t in self._tasks:
             t.cancel()
         self._tasks.clear()
-        for fut, _ in self._requests.values():
+        for fut, *_ in self._requests.values():
             if not fut.done():
                 fut.set_exception(LinkClosed(self.closed_reason or "connection closed"))
         self._requests.clear()

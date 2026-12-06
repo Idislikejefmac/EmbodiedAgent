@@ -30,6 +30,9 @@ Jeff owns the decisions, answers the `DEC-nnn` questions and runs the gate tests
 **Process**
 - A gate is a hard stop: no new feature card starts until Jeff records GO, ADJUST or NO-GO.
 - Do not treat a `DEC-nnn` as answered unless Jeff answered it. Recommendations are not decisions.
+- Every question waiting for Jeff goes in `docs/questions.html`, in plain words (never a bare `DEC-nnn`), with the
+  line to type to accept and an alternative. Keep it current: move an answered one to its "Already answered" list
+  with the date, time and decision, and point Jeff at the file instead of listing IDs in chat.
 - Commit or push only when Jeff asks. Use the repo's configured git identity; never another email address.
 - Never commit `.env`, `data/` or `profiles/`. Never ask Jeff to paste a key into chat.
 - Confirm before anything paid, outward-facing or hard to reverse. Paid model calls need
@@ -73,12 +76,18 @@ Each turn re-sends the context, so its size drives both cost and speed.
 
 - **State lives in files, not in chat.** `docs/STATUS.md` is the handoff. Update it when the state changes, then say
   plainly whether the session is ready to clear.
-- Clear at natural breakpoints: a card, a fix or a review finished and recorded.
+- **Watch your own history and ask for the clear yourself** (`docs/LANE_RULES.md`). At each natural breakpoint (a
+  card, a fix, a review or a long check finished) run `.\.venv\Scripts\python tools\history_size.py`. Under 150k carry
+  on; 150k to 200k only a short task; over 200k (250k is the hard ceiling) write the handoff `docs/lanes/<lane>.md`
+  and show Jeff the RESET DUE notice. Read `LANE_RULES.md` sections 3 to 5 before writing it. Jeff clears, then
+  types `/back`.
 - Load on demand. **Never read the plan or a `docs/testing/` file whole** (roughly 20,000 to 60,000 tokens each):
   search for the card ID or heading, then read that range. `protocol/v0.md` too: read the section needed.
 - Keep command output small: quiet flags, summaries and the failing part only. Do not re-run long checks whose
   result is still valid.
-- Use a subagent only for broad searches or truly independent work; it costs a fresh context.
+- Delegate the work (Jeff, 6 Dec 2026): cards, fixes, document updates and long checks go to subagents on the
+  cheapest model the rubric allows for the task. The main window plans, writes the brief, reviews the result and
+  talks to Jeff, which keeps its history small.
 - `STATUS.md` and this file load every session: replace stale lines instead of appending history.
 
 ### Runtime brain
@@ -103,9 +112,11 @@ old turns and pictures upsets the API's history check is unconfirmed (check at G
 | Path | What it holds | When to read |
 | --- | --- | --- |
 | `docs/STATUS.md` | Built, next, open items | Loaded above |
+| `docs/LANE_RULES.md`, `docs/lanes/<lane>.md`, `.claude/skills/back/` | History size bands, handoff contents, restart steps; each lane's handoff; the `/back` skill | Before asking for a clear; after one |
 | `EmbodiedAgent-Plan-and-Implementation-Order.md` | Cards, order, gates, command boundary, model rubric | The card or section in hand |
 | `README.md` | Layout, setup, every command | Setting up or running |
-| `docs/gates/G0.md`, `G1.md`, `P0-05-phone-recheck.md` (all in `docs/gates/`) | Gate records and checklists | At a gate |
+| `docs/gates/G0.md`, `G1.md`, `G3.md`, `P0-05-phone-recheck.md` (all in `docs/gates/`) | Gate records and checklists | At a gate |
+| `docs/questions.html` | The questions waiting for Jeff now, and those answered | Whenever a question arises or is answered |
 | `docs/testing/DECISIONS.md` | Decisions waiting for Jeff | Before a card that depends on one |
 | `docs/testing/CONVENTIONS.md` | Binding test and risk conventions | Writing tests or risk entries |
 | `docs/testing/00-overview-and-standards.md` | Test standards and limits (Appendix A) | Test design |
@@ -118,6 +129,7 @@ old turns and pictures upsets the API's history check is unconfirmed (check at G
 | `docs/chaos.md`, `tools/chaos/README.md` | Chaos harness | Chaos work |
 | `docs/observability.md` | Live trace, health view, crash barrier | Debugging |
 | `docs/stt.md` | Local speech to text | Voice work |
+| `docs/vad.md` | Voice activity, utterance segmenter, Silero model fetch | Voice work |
 | `docs/profiles.md` | Per-person setups | Profile work |
 | `docs/cost-estimate.md`, `API-KEY-SETUP.md` | Cost model, caps, API key | Spend and keys |
 | `docs/migration.md` | Moving off this laptop | Migration |

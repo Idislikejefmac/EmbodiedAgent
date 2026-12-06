@@ -7,7 +7,14 @@ body subclasses it only to add its own link setup (see the phone body).
 Built so far (card P0-06): status (the `get_status` command), events (the `event` message, plus
 `link_state` raised here when a body connects or drops), stop, and the clock offset. Card P0-07 adds
 speak_text (the `speak_local` message), present only when the connected body offers `speak_local` in its
-hello. Every other method raises NotYetImplemented, naming the card that builds it.
+hello. Card P2-02 adds audio_in_stream (the `start_audio_in` and `stop_audio_in` commands and the `audio_in`
+message), present only when the body offers `audio_in` and both commands. Every other method raises
+NotYetImplemented, naming the card that builds it.
+
+Microphone: the body's microphone is asked to run only while at least one audio stream is open here.
+One task (`_mic_loop`) keeps the body in step with that: it sends start when the first stream opens or
+a body (re)connects with streams open, and stop when the last closes. Audio is never written anywhere
+by this module; it goes to the open streams and nowhere else.
 """
 
 from __future__ import annotations
@@ -19,13 +26,16 @@ from typing import Any
 from websockets.exceptions import ConnectionClosed
 
 from .. import obs
+from ..limits import (AUDIO_IN_START_RETRY_MAX_S, AUDIO_IN_START_RETRY_S, AUDIO_IN_UNWANTED_CLOSE_AFTER,
+                      AUDIO_IN_UNWANTED_STOP_AFTER)
 from ..logsafe import short_items, short_repr
+from ..obs.supervisor import watch_task
 from ..transport.clock import ClockOffsetEstimator
 from ..transport.link import Link, LinkClosed, Received, RequestError
-from ..transport.protocol import check_timeout, now_us
+from ..transport.protocol import CLOSE_PROTOCOL_ERROR, ProtocolError, check_timeout, now_us
 from ..transport.server import DIAGNOSTIC_EVENTS, BrainServer
 from .base import Body, BodyError, BodyTimeout, BodyUnavailable
-from .streams import BodyStream, Fanout
+from .streams import AUDIO_EVENT_EVERY, AUDIO_QUEUE, BodyStream, Fanout
 from .types import (ADAPTER_EVENT_NAMES, AudioChunk, BodyEvent, BodyStatus, Capability, ClockSync, Image, NavGoal,
                     Pose)
 
@@ -52,6 +62,16 @@ class LinkBody(Body):
         self._clock: ClockOffsetEstimator | None = None
         self._connected = asyncio.Event()
         self._events: Fanout[BodyEvent] = Fanout()
+        self._mic: Fanout[AudioChunk] = Fanout("microphone", self._mic_kick)
+        self._mic_wake = asyncio.Event()
+        self._mic_task: asyncio.Task[None] | None = None
+        self._mic_on: Link | None = None  # the link whose body acknowledged start_audio_in (and no stop since)
+        self._mic_stream_id: int | None = None  # of the last chunk, to count the chunks missing before the next
+        self._mic_next_seq = 0
+        self._mic_lost = 0  # chunks missing in the current stream (gaps in seq)
+        self._mic_unwanted = 0  # chunks that arrived with no stream open, since the last start or wanted chunk
+        self._mic_failure: tuple[str, str] | None = None  # why the last start_audio_in failed (so a repeat is not logged again)
+        self._mic_retry_s = AUDIO_IN_START_RETRY_S  # the wait before asking a body that refused again; doubles each time
 
     # ---- identity and lifecycle ------------------------------------------------------------------
 
@@ -66,13 +86,20 @@ class LinkBody(Body):
 
     @property
     def capabilities(self) -> frozenset[Capability]:
-        # Only speak_text is built over the link (card P0-07, `speak_local`), and only when the connected body
-        # says in its hello that it can speak. Every other gated method is not built over the link yet.
+        # Built over the link: speak_text (card P0-07, `speak_local`) and the microphone (card P2-02), each
+        # only when the connected body says in its hello that it has it. Every other gated method is not
+        # built over the link yet.
         link = self._link
         offered = (link.peer_hello or {}).get("capabilities") if link is not None else None
-        if isinstance(offered, list) and "speak_local" in offered:
-            return frozenset({Capability.SPEAK_TEXT})
-        return frozenset()
+        if link is None or not isinstance(offered, list):
+            return frozenset()
+        found = set()
+        if "speak_local" in offered:
+            found.add(Capability.SPEAK_TEXT)
+        commands = self._peer_commands(link)
+        if "audio_in" in offered and "start_audio_in" in commands and "stop_audio_in" in commands:
+            found.add(Capability.AUDIO_IN)
+        return frozenset(found)
 
     @property
     def connected(self) -> bool:
@@ -81,6 +108,7 @@ class LinkBody(Body):
     async def start(self) -> None:
         if not self._started:
             self._events = Fanout()
+            self._mic = Fanout("microphone", self._mic_kick)
             await self._server.start()
             self._started = True
             obs.emit("body.start", f"{self._name} adapter listening", body=self._name, port=self._server.port,
@@ -89,8 +117,13 @@ class LinkBody(Body):
     async def close(self) -> None:
         if self._started:
             self._started = False
+            if self._mic_task is not None:
+                self._mic_task.cancel()
+                self._mic_task = None
+            self._mic_on = None
             await self._server.stop()
             self._events.close()
+            self._mic.close()
             obs.emit("body.close", f"{self._name} adapter closed", body=self._name)
 
     async def wait_connected(self, timeout_s: float) -> bool:
@@ -126,11 +159,18 @@ class LinkBody(Body):
         obs.emit("body.capabilities", "gated methods available over the link", body=self._name,
                  connected=True, capabilities=sorted(c.value for c in self.capabilities))
         self._events.publish(BodyEvent("link_state", {"connected": True}, now_us(), source="adapter"))
+        # A new connection: its streams' ids and chunk numbers owe nothing to the last one's (a body that
+        # restarted may even reuse an id), and a refusal from the last body says nothing about this one.
+        self._mic_reset_counts(None)
+        self._mic_failure = None
+        self._mic_retry_s = AUDIO_IN_START_RETRY_S
+        self._mic_kick()  # streams left open across a reconnect get the new body's microphone
 
     def _on_disconnect(self, link: Link) -> None:
         if self._link is not link:
             return  # an older connection that was already replaced
         self._link = None
+        self._mic_on = None
         self._connected.clear()
         log.info("body disconnected")
         obs.emit("body.link", "body disconnected", body=self._name, connected=False)
@@ -150,7 +190,14 @@ class LinkBody(Body):
             else:
                 link.log.info("event %s (data keys %s)", name, short_items(data, len(data)))
             obs.emit("body.event", "body event", body=self._name, name=name, data_keys=len(data))
+            if name == "mic_state" and data.get("muted") is False and self._mic_on is not link:
+                # The body's microphone switch allows it again: a refused start is asked again now, not at
+                # the end of the back-off. Information only: it can only bring forward what the brain wants.
+                self._mic_retry_s = AUDIO_IN_START_RETRY_S
+                self._mic_kick()
             self._events.publish(BodyEvent(name, data, self._brain_time(msg["ts_body"], r.rx_us), msg["ts_body"]))
+        elif r.type == "audio_in":
+            await self._on_audio(link, r)
         else:
             link.log.debug("%s id=%d: nothing in the brain consumes this yet", r.type, msg["id"])
 
@@ -215,9 +262,132 @@ class LinkBody(Body):
         self.require(Capability.IMAGE, not_built="stills over the link are cards P1-01 and P1-02")
         raise AssertionError("unreachable")
 
+    # ---- microphone (card P2-02) ---------------------------------------------------------------------
+
     def audio_in_stream(self) -> BodyStream[AudioChunk]:
-        self.require(Capability.AUDIO_IN, not_built="microphone audio over the link is card P2-02")
-        raise AssertionError("unreachable")
+        """Microphone chunks from the connected body. The body's microphone is asked to start when the
+        first stream opens and to stop when the last closes. The stream stays open across a reconnect
+        (the consumer sees a new `stream_id`); it is silent while the body is away, muted or refusing."""
+        self.require(Capability.AUDIO_IN, not_built="the body has not offered audio_in (card P2-02)")
+        return self._mic.subscribe(AUDIO_QUEUE)
+
+    def _mic_kick(self) -> None:
+        """Something the microphone depends on changed (a stream opened or closed, a body connected)."""
+        if not self._started:
+            return
+        self._mic_wake.set()
+        if self._mic_task is None or self._mic_task.done():
+            self._mic_task = watch_task(asyncio.create_task(self._mic_loop()), "body.microphone")
+
+    async def _mic_loop(self) -> None:
+        """Keep the body's microphone in step with the open streams. Ends when the adapter closes."""
+        while self._started:
+            self._mic_wake.clear()
+            link = self._link
+            wanted = len(self._mic) > 0
+            if wanted and link is not None and self._mic_on is not link and Capability.AUDIO_IN in self.capabilities:
+                result = await self._mic_command(link, "start_audio_in")
+                if result is not None:
+                    self._mic_on = link
+                    self._mic_unwanted = 0
+                    # A new stream: count its chunks from 0, under the id the body acknowledged if it gave one.
+                    sid = result.get("stream_id")
+                    self._mic_reset_counts(sid if isinstance(sid, int) and not isinstance(sid, bool) and sid >= 0
+                                           else None)
+                    obs.emit("body.stream", "microphone started on the body", stream="microphone", open=True,
+                             bound=AUDIO_QUEUE)
+                    continue  # look again: the last stream may have closed while the body was answering
+                await self._mic_backoff()
+                continue
+            if not wanted and self._mic_on is not None:
+                on, self._mic_on = self._mic_on, None
+                if on is link:
+                    if await self._mic_command(on, "stop_audio_in") is not None:
+                        obs.emit("body.stream", "microphone stopped on the body", stream="microphone", open=False,
+                                 dropped=self._mic_lost)
+                    elif self._link is on and self._mic_on is None:
+                        # Refused or no answer: the body may still be capturing, so it is still on as far as
+                        # the brain knows, and the stop is asked again (a reopened stream simply keeps it).
+                        self._mic_on = on
+                        await self._mic_backoff()
+                continue
+            self._mic_retry_s = AUDIO_IN_START_RETRY_S
+            await self._mic_wake.wait()
+
+    async def _mic_backoff(self) -> None:
+        """After a refused or unanswered microphone command: wait, longer each time (up to a cap), or until
+        something changes (a stream opens or closes, a body connects, the body says it is no longer muted)."""
+        delay = self._mic_retry_s
+        self._mic_retry_s = min(delay * 2, AUDIO_IN_START_RETRY_MAX_S)
+        try:
+            await asyncio.wait_for(self._mic_wake.wait(), delay)
+        except TimeoutError:  # swallowed: the retry interval passed
+            pass
+
+    def _mic_reset_counts(self, stream_id: int | None) -> None:
+        self._mic_stream_id, self._mic_next_seq, self._mic_lost = stream_id, 0, 0
+
+    async def _mic_command(self, link: Link, name: str) -> dict[str, Any] | None:
+        """Send a microphone command. Returns the ack's `result` (an empty dict if it has none), or None
+        if the body refused, did not answer, or the link closed."""
+        try:
+            r = await link.request("command", {"name": name, "args": {}}, expect="ack", timeout=self.status_timeout_s,
+                                   expected_errors=("busy",))
+        except (LinkClosed, ConnectionClosed):
+            return None
+        except (TimeoutError, RequestError) as e:
+            why = f"refused ({e.code})" if isinstance(e, RequestError) else f"no answer in {self.status_timeout_s:g} s"
+            if (name, why) != self._mic_failure:  # a muted body answers `busy` to every retry: say it once
+                self._mic_failure = (name, why)
+                link.log.warning("%s: %s%s", name, why, "; asking again until it works or the stream closes"
+                                 if name == "start_audio_in" else "; asking again")
+                obs.emit("body.request", f"{name} failed", body=self._name, command=name, outcome=why)
+            else:
+                link.log.debug("%s: %s again", name, why)
+            return None
+        self._mic_failure = None
+        self._mic_retry_s = AUDIO_IN_START_RETRY_S
+        result = r.msg["payload"].get("result")
+        return result if isinstance(result, dict) else {}
+
+    async def _on_audio(self, link: Link, r: Received) -> None:
+        """One `audio_in` message (already checked against the schema and the size cap by the transport)."""
+        msg = r.msg
+        payload = msg["payload"]
+        if link is not self._link:
+            return
+        if len(self._mic) == 0:
+            # A few chunks after the last stream closed are normal (the stop is on its way). A body that
+            # keeps sending is told to stop again: nobody asked for this audio, and it is not kept.
+            self._mic_unwanted += 1
+            if self._mic_unwanted >= AUDIO_IN_UNWANTED_CLOSE_AFTER:
+                self._mic_unwanted = 0
+                await link.refuse(ProtocolError("bad_sequence", "microphone audio that nothing asked for; closing",
+                                                fatal=True, reply_to=msg["id"]))
+                await link.close(CLOSE_PROTOCOL_ERROR, "unasked audio")
+            elif self._mic_unwanted % AUDIO_IN_UNWANTED_STOP_AFTER == 0:
+                link.log.warning("the body sent %d microphone chunks nobody asked for; dropped, asking it to stop",
+                                 self._mic_unwanted)
+                self._mic_on = link
+                self._mic_kick()
+            return
+        self._mic_unwanted = 0
+        try:
+            chunk = AudioChunk(payload["stream_id"], payload["seq"], payload["sample_rate"], payload["channels"],
+                               r.data or b"", self._brain_time(msg["ts_body"], r.rx_us), msg["ts_body"],
+                               ptt=payload.get("ptt") is True)
+        except (TypeError, ValueError) as e:
+            link.log.warning("dropped a microphone chunk: %s", short_repr(str(e), 120))
+            return
+        if chunk.stream_id != self._mic_stream_id:
+            self._mic_stream_id, self._mic_next_seq, self._mic_lost = chunk.stream_id, 0, 0
+        if chunk.seq > self._mic_next_seq:
+            self._mic_lost += chunk.seq - self._mic_next_seq
+        self._mic_next_seq = max(self._mic_next_seq, chunk.seq + 1)
+        if chunk.seq % AUDIO_EVENT_EVERY == 0:
+            obs.emit("body.audio", "microphone audio", body=self._name, stream_id=chunk.stream_id, seq=chunk.seq,
+                     sample_rate_hz=chunk.sample_rate_hz, lost=self._mic_lost)
+        self._mic.publish(chunk)
 
     async def play_audio(self, chunk: AudioChunk, *, utterance_id: str, final: bool = False) -> None:
         self.require(Capability.AUDIO_OUT, not_built="speaker audio over the link is card P2-01")

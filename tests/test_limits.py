@@ -38,7 +38,6 @@ NOT_IN_A_TEST = {
     "PEER_RATE_SANITY_MAX": "the range of a BrainServer test-only knob",
     "CLOCK_MAX_FIT_PPM": "a sanity bound inside the clock estimator; pinned against the body app below",
     "EVENT_QUEUE": "body stream queue size; the body contract's slow-consumer check exercises the drop policy",
-    "AUDIO_QUEUE": "body stream queue size; as EVENT_QUEUE",
     "POSE_WAIT_S": "how long get_pose waits; the tool tests cover a body with and without poses",
 }
 # The chaos harness's boundary matrix (tools/chaos/cases/) counts as a boundary test: it generates the

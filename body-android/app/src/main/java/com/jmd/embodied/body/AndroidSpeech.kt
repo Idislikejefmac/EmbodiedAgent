@@ -2,6 +2,7 @@ package com.jmd.embodied.body
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
@@ -264,9 +265,41 @@ object AndroidSpeech {
                 val r = am.requestAudioFocus(req)
                 focus = req
                 if (r != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) Log.w(BrainLink.TAG, "audio focus not granted (code $r); speaking anyway")
+                routeToLoudspeaker(am)
             } else {
                 focus?.let { am.abandonAudioFocusRequest(it) }
                 focus = null
+                if (routed) {
+                    routed = false
+                    try {
+                        am.clearCommunicationDevice()
+                    } catch (e: RuntimeException) {
+                        Log.w(BrainLink.TAG, "could not release the loudspeaker route (${e.javaClass.simpleName})")
+                    }
+                }
+            }
+        }
+
+        private var routed = false
+
+        /**
+         * Voice-communication audio plays through the earpiece by default, as in a phone call. Send it to the
+         * loudspeaker instead (plan P2-01 step 6), unless a headset or another device is already chosen.
+         */
+        private fun routeToLoudspeaker(am: AudioManager) {
+            try {
+                val current = am.communicationDevice
+                if (current != null && current.type != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) return
+                val speaker = am.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker == null) {
+                    Log.w(BrainLink.TAG, "no loudspeaker to route speech to; using the default output")
+                    return
+                }
+                routed = am.setCommunicationDevice(speaker)
+                if (!routed) Log.w(BrainLink.TAG, "the loudspeaker route was refused; using the default output")
+            } catch (e: RuntimeException) {
+                Log.w(BrainLink.TAG, "could not route speech to the loudspeaker (${e.javaClass.simpleName})")
             }
         }
     }

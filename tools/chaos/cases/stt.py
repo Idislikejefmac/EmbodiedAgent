@@ -2,7 +2,7 @@
 
 Experiments:
 - P2-04.stt.engine: the SttEngine contract with the scripted FakeSttEngine and with LocalWhisperEngine over a FAKE model:
-  valid utterances up to exactly 15 s; wrong-type, wrong-format, odd, oversize and over-long audio, wrong call order;
+  valid utterances up to exactly UTTERANCE_MAX_S; wrong-type, wrong-format, odd, oversize and over-long audio, wrong call order;
   hostile transcripts (control characters, bidi marks, 100 kB, phantom phrases, turn-label look-alikes); engine failures
   (errors, a hang, a crash while decoding, a cancel, a busy queue, a model that will not load or is not locked).
   Oracle: the only exceptions are SttError subclasses, the transcript is clean (no control or invisible character, at
@@ -44,7 +44,7 @@ from typing import Any
 from brain import __main__ as cli
 from brain.body.types import AudioChunk
 from brain.config import REPO_ROOT, ConfigError, SttConfig
-from brain.limits import (AUDIO_IN_MAX_CHUNK_BYTES, STT_CHUNKS_MAX, STT_CPU_THREADS_MAX, STT_MAX_CHARS, UTTERANCE_MAX_BYTES)
+from brain.limits import (AUDIO_IN_MAX_CHUNK_BYTES, STT_CHUNKS_MAX, STT_CPU_THREADS_MAX, STT_MAX_CHARS, UTTERANCE_MAX_BYTES)  # UTTERANCE_MAX_S: 30 s (DEC-050)
 from brain.voice import modelstore as MS
 from brain.voice.modelstore import ModelStoreError
 from brain.voice.stt import LocalWhisperEngine, SttError
@@ -376,7 +376,7 @@ async def _failure(case: Case, ctx: Ctx) -> Any:
 @experiment(
     id="P2-04.stt.engine", card="P2-04", entries=("net_module.brain/voice/stt.py:subprocess",),
     hypothesis="Every SttEngine (the scripted fake and the local engine over a fake model) accepts exactly 16 kHz mono s16le audio "
-               "of at most 15 s in whole chunks within the named limits and refuses everything else with an SttError that "
+               "of at most UTTERANCE_MAX_S in whole chunks within the named limits and refuses everything else with an SttError that "
                "changes nothing; its transcripts never hold a control or invisible character or more than STT_MAX_CHARS; a "
                "failing, hung, cancelled or overloaded decode returns promptly with a named error; the engine works again afterwards.",
     blast_radius="sandbox", valid=gen_engine_valid, invalid=gen_engine_invalid, hostile=gen_engine_hostile, failure=gen_engine_failure)
@@ -538,7 +538,7 @@ BAD_WAVS: dict[str, bytes] = {
     "rate_8000": _wav_bytes(bytes(6400), rate=8000), "eight_bit": _wav_bytes(bytes(3200), width=1),
     "float_tag": _patched(GOOD_WAV, 20, "<H", 3), "rate_zero": _patched(GOOD_WAV, 24, "<I", 0),
     "channels_zero": _patched(GOOD_WAV, 22, "<H", 0), "data_size_huge": _patched(GOOD_WAV, 40, "<I", 0xFFFFFFF0),
-    "over_15s": _wav_bytes(bytes(16 * 32000)), "no_audio": _wav_bytes(b""), "text_file": b"hello world\n" * 30,
+    "over_max": _wav_bytes(bytes(UTTERANCE_MAX_BYTES + 32000)), "no_audio": _wav_bytes(b""), "text_file": b"hello world\n" * 30,
     "nul_bytes": b"\0" * 200, "too_big": b"RIFF" + bytes(2 * 1024 * 1024),
 }
 
@@ -551,7 +551,7 @@ def gen_wav_valid(g: Gen) -> list[Case]:
 
 
 def gen_wav_invalid(g: Gen) -> list[Case]:
-    return _some(g, [invalid(f"wav_{k}", {"op": "wav", "name": k, "data": v}, "N5" if k not in ("stereo", "rate_44100", "rate_8000", "over_15s", "too_big") else "N2")
+    return _some(g, [invalid(f"wav_{k}", {"op": "wav", "name": k, "data": v}, "N5" if k not in ("stereo", "rate_44100", "rate_8000", "over_max", "too_big") else "N2")
                      for k, v in BAD_WAVS.items()], 9) + gen_wav_flags(g)
 
 
@@ -562,7 +562,7 @@ def gen_wav_flags(g: Gen) -> list[Case]:
 
 
 def gen_wav_hostile(g: Gen) -> list[Case]:
-    out = [hostile(f"cli_{k}", {"op": "cli", "data": BAD_WAVS[k]}, "N7") for k in ("garbage", "stereo", "over_15s", "data_size_huge", "text_file", "empty")]
+    out = [hostile(f"cli_{k}", {"op": "cli", "data": BAD_WAVS[k]}, "N7") for k in ("garbage", "stereo", "over_max", "data_size_huge", "text_file", "empty")]
     out += [hostile(f"path_{i}", {"op": "path", "path": p}, "N7") for i, p in enumerate(
         ["", ".", "\x00", "a" * 5000, "CON", "NUL", "//", "C:\\Windows\\win.ini", "\u202e.wav", "..\\..\\x.wav", "\\\\nohost\\share\\a.wav"])]
     return _some(g, out, 8)
@@ -628,7 +628,7 @@ def check_wav(case: Case, ctx: Ctx) -> Any:
             ctx.expect(0 < len(str(e)) < 200, "right_to_refuse", "the refusal is empty or too long")
             return "refused"
         ctx.expect(want, "validate_before_use", f"{d['name']}: a bad WAV was accepted")
-        ctx.expect(len(pcm) <= UTTERANCE_MAX_BYTES, "bounded_resources", "more than 15 s was returned")
+        ctx.expect(len(pcm) <= UTTERANCE_MAX_BYTES, "bounded_resources", "more than UTTERANCE_MAX_S was returned")
         return len(pcm)
     code, text = _run_cli(ctx, [*d.get("args", []), str(path)], models=d["op"] != "cli_no_models", broken=d["op"] == "cli_broken_model")
     ctx.expect("Traceback" not in text, "no_crash", "stt-check printed a traceback")
@@ -648,7 +648,7 @@ def check_wav(case: Case, ctx: Ctx) -> Any:
 @experiment(
     id="P2-04.stt.wav_cli", card="P2-04",
     entries=("cli_command.brain.stt-check", "cli_arg.brain.stt-check.*", "file_site.brain/voice/wavcheck.py:*"),
-    hypothesis="`stt-check` and the WAV reader accept only a 16 kHz mono 16-bit PCM file of at most 15 s and STT_WAV_MAX_BYTES, "
+    hypothesis="`stt-check` and the WAV reader accept only a 16 kHz mono 16-bit PCM file of at most UTTERANCE_MAX_S and STT_WAV_MAX_BYTES, "
                "and print the text, decode time and real-time factor; every other file or path (empty, truncated, mislabelled, "
                "another format, a header promising gigabytes, a hostile path) and a missing or broken model give ONE short line "
                "and exit code 2, never a traceback, hang or large allocation.",
@@ -735,7 +735,7 @@ def gen_real_valid(g: Gen) -> list[Case]:
 
 
 def gen_real_invalid(g: Gen) -> list[Case]:
-    return [invalid("over_15s", {"op": "over"}, "N2"), invalid("stereo", {"op": "stereo"}, "N6")]
+    return [invalid("over_max", {"op": "over"}, "N2"), invalid("stereo", {"op": "stereo"}, "N6")]
 
 
 def gen_real_failure(g: Gen) -> list[Case]:
@@ -767,7 +767,7 @@ async def check_real(case: Case, ctx: Ctx) -> Any:
                     engine.feed(c)
             except SttError:
                 return "refused"
-            ctx.expect(False, "validate_before_use", "more than 15 s was accepted")
+            ctx.expect(False, "validate_before_use", "more than UTTERANCE_MAX_S was accepted")
         pcm = bytes(64000) if op == "silence" else ctx.rng.randbytes(64000) if op == "noise" else h.tone(2.0)
         for c in _chunks(pcm):
             engine.feed(c)

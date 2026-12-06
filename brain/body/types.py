@@ -308,6 +308,7 @@ class AudioChunk:
     For microphone audio `t_us` is the time of the first sample, `stream_id` changes each time the
     stream is started and `seq` counts chunks from 0 within it, so a missing chunk shows as a gap.
     For audio to be played, `seq` counts from 0 within the utterance and `t_us` is not used.
+    `ptt` is true for microphone audio captured while the body's push-to-talk button was held.
     """
 
     stream_id: int
@@ -318,8 +319,11 @@ class AudioChunk:
     t_us: int = 0
     t_body_us: int | None = None
     encoding: str = "pcm_s16le"
+    ptt: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.ptt, bool):
+            raise TypeError("ptt must be true or false")
         _int(self.stream_id, "stream_id")
         _int(self.seq, "seq")
         _int(self.sample_rate_hz, "sample_rate_hz", low=AUDIO_SAMPLE_RATE_HZ_MIN, high=AUDIO_SAMPLE_RATE_HZ_MAX)
@@ -343,13 +347,13 @@ class AudioChunk:
         return {"stream_id": self.stream_id, "seq": self.seq, "encoding": self.encoding,
                 "sample_rate_hz": self.sample_rate_hz, "channels": self.channels,
                 "byte_length": len(self.data), "data_b64": base64.b64encode(self.data).decode("ascii"),
-                "t_us": self.t_us, "t_body_us": self.t_body_us}
+                "t_us": self.t_us, "t_body_us": self.t_body_us, "ptt": self.ptt}
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> AudioChunk:
         return cls(d["stream_id"], d["seq"], d["sample_rate_hz"], d["channels"],
                    base64.b64decode(d["data_b64"], validate=True), d["t_us"], d.get("t_body_us"),
-                   d.get("encoding", "pcm_s16le"))
+                   d.get("encoding", "pcm_s16le"), d.get("ptt", False))
 
 
 # ---- speech and identity (produced by the brain's own pipeline, not by a body) -------------------------

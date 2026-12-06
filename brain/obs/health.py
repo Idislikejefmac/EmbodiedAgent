@@ -37,9 +37,8 @@ DROP_MEMORY_S = 60.0  # a queue that dropped items shows degraded for this long 
 DEFAULTS: dict[str, tuple[str, str]] = {
     "body_link": ("unknown", "no body has connected yet"),
     "camera": ("unknown", "not built: no camera path in the brain yet (card P1-01), and no body has reported one"),
-    "microphone": ("unknown", "not built: no microphone path in the brain yet (card P2-02), and no body has "
-                              "reported one"),
-    "speaker": ("unknown", "not built: no speech output yet (cards P0-07, P2-01), and no body has reported one"),
+    "microphone": ("unknown", "no body has offered a microphone yet (audio over the link is card P2-02)"),
+    "speaker": ("unknown", "no body has offered speech yet (the body's own voice is P0-07; streamed audio is P2-01)"),
     "clock": ("unknown", "no clock samples yet (needs a body link)"),
     "battery": ("unknown", "no body status reading yet"),
     "temperature": ("unknown", "no body status reading yet"),

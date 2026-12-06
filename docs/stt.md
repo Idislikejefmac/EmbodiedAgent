@@ -166,7 +166,7 @@ The only error in every configuration is "Syd" heard as "Sid". GPU memory (`nvid
 .\.venv\Scripts\python -m brain stt-check some.wav --profile mary
 ```
 
-It takes a **16 kHz, mono, 16-bit PCM WAV** of at most 15 s and at most 1 MiB, validated with the standard `wave` module
+It takes a **16 kHz, mono, 16-bit PCM WAV** of at most 30 s and at most 1 MiB, validated with the standard `wave` module
 (a header that promises more audio than the file holds, a wrong rate, channels or width, compression, an empty file or a
 file that is not a WAV are refused with one line). It prints the model, device and compute type, model load time (and the GPU self-test and warm-up times), audio length, decode time,
 real-time factor and the text; `--device` and `--compute-type` override the config for one run. Exit 0 done; 2 refused (bad file or arguments, model missing or changed); 1 failed. Never a
@@ -181,7 +181,7 @@ traceback. To make a test WAV without a person, Windows' built-in SAPI voice can
 `FakeSttEngine` (scripted text, latency, errors, hang, partials) is in `tests/fakes/stt.py` and passes the same contract tests.
 
 - **Audio gate.** Only `AudioChunk`s of 16 kHz, mono, `pcm_s16le`, whole samples, at most 5,120 bytes each, at most 2,000
-  chunks and 480,000 bytes (15 s) per utterance. Anything else raises `SttBadAudio` and changes nothing (the over-long chunk
+  chunks and 960,000 bytes (30 s, 375 nominal 80 ms chunks) per utterance. Anything else raises `SttBadAudio` and changes nothing (the over-long chunk
   is refused, the audio already held is kept). Fewer than 300 ms of audio, or digital silence (RMS under about -60 dBFS),
   returns a clean empty result without touching the model.
 - **Worker.** One daemon worker thread decodes (never the event loop); at most two decodes are admitted (one running, one
@@ -235,7 +235,7 @@ the default stays automatic.
 Silence (2 s of zeros) returns an empty result without decoding. White noise (2 s, standard deviation 3,000), quiet hiss and a
 steady tone give an empty transcript with both models (the voice-activity filter drops them in about 7 ms; with it switched
 off the model still produced no text, in about 0.5 s). Exactly 15 s decodes; 15 s plus one sample is refused with
-`SttBadAudio`; a 16 s WAV is refused by `stt-check`.
+`SttBadAudio`; a 16 s WAV is refused by `stt-check` (measured when the limit was 15 s; the limit is 30 s since 6 Dec 2026, DEC-050, not yet measured at 30 s).
 
 **Does the CPU meet the plan's latency target? No.** The plan wants a final transcript within about 150 ms of the end of
 speech and a median under 300 ms (T-P2-04-007). This engine decodes the whole utterance after it ends (no streaming yet), so
@@ -246,12 +246,46 @@ the CPU default; even `base.en` misses the target by about 200 ms (the GPU secti
 cloud engine (the plan's primary), a distilled model, or streaming partial results while the person is still speaking.
 The accuracy part of the acceptance test (18 of 20 sentences at 1 m, Jeff's voice) is still to do.
 
+## Acceptance trials on the phone (6 Dec 2026)
+
+Push-to-talk at about 1 m, Jeff's voice, `python -u -m brain mic-check --body phone --seconds 300 --segment push-to-talk
+--transcribe --echo`. No audio chunk was lost in any try. Times are release to text.
+
+| Try | Setting | Sentences | Right | Median (range) |
+| --- | --- | --- | --- | --- |
+| 1 (16:05) | small.en, int8 (became int8_float16 on the GPU) | 19 heard of 20 | 16 of 20 (17 if "cat's" counts) | 366 ms (133 to 449) |
+| 2 | small.en, int8_float16 | 10 | 9 ("Who won" heard as "We won") | 361 ms (284 to 429) |
+| 3 | base.en | 10 | 8 ("red book" as "report", "almost empty" as "all sent to you") | 271 ms (215 to 365) |
+| 4 | small.en, float16 | 10 | 9 (dropped a leading "The") | 331 ms (263 to 418) |
+
+Nearly all the time is the model's own decode; the 250 ms push-to-talk tail adds almost nothing. **Chosen by Jeff, 6 Dec,
+16:18: "accept small.en float16 at 330 ms"** (`config.toml` `[stt]`). That is a little over the card's 300 ms and was
+accepted by him; accuracy is at the card's standard. Still owed: the "Syd" hint check below. If the GPU cannot be used,
+the engine falls back to the CPU and a float16 type becomes `int8` (`resolve_compute_type`); `small.en` is then slow
+(about 2.4 s), so use `base.en` on a machine without a GPU.
+
+## Vocabulary hints, retry and the latency event (6 Dec 2026)
+
+- **Hints** (`brain/voice/hints.py`): the person's own names and places, one per line in `<data dir>/stt_hints.txt` (the
+  profile's git-ignored `data/`, never committed config; lines starting `#` are comments). `LocalWhisperEngine(hints=...)` passes
+  them to faster-whisper as `hotwords` on each decode (faster-whisper 1.2.1 also has `initial_prompt`; only `hotwords` is used).
+  Limits in `brain/limits.py`: `STT_HINTS_MAX` (50), `STT_HINT_MAX_CHARS` (40), `STT_HINT_MAX_WORDS` (4), `STT_HINTS_FILE_MAX_BYTES`,
+  and `STT_HINTS_JOINED_MAX_BYTES` (200 bytes for the whole list joined: faster-whisper cuts `hotwords` to 223 tokens without
+  a word, and a token is at least one byte, so a list that passes is never cut). Both `mic-check --transcribe` paths pass them.
+  A hint is letters only (an inner apostrophe or hyphen is allowed): control or invisible characters, digits, punctuation and
+  over-long or too many hints refuse the whole list with a `ValueError` (mic-check exits 2); nothing is trimmed. Whether
+  hotwords actually fix "Syd" heard as "Sid" is not yet measured on the real model.
+- **Errors** (`brain/voice/service.py`, `UtteranceTranscriber`): each attempt is bounded by `STT_UTTERANCE_TIMEOUT_S`; one retry; then
+  the body says "I didn't catch that." through `Body.speak_text`. Bad audio is not retried. `LiveDecoder` uses it and goes on to the
+  next utterance. The timeout assumes a warm engine (mic-check warms first).
+- **Latency**: each decoded utterance emits `speech.release_to_text` (ms from release to text, decode ms, audio seconds, character
+  count; never the words); failures emit `speech.stt_retry`.
+- **Partial text while speaking (step 4) is not needed for the local engine and is not built.**
+
 ## Not done yet
 
-The VAD and segmenter (P2-03) and the microphone path (P2-02) are not built: `feed` takes chunks from whoever calls it.
-Streaming partial text (the callback exists, the local engine never calls it), vocabulary hints so "Syd" is not heard as
-"Sid" (faster-whisper accepts `initial_prompt` and `hotwords`; a bounded, sanitised hint list is a later step), the vendor
-engine and its retry and spoken fallback.
+Streaming partial results (the callback exists, the local engine never calls it; not required locally), the vendor engine (waits
+on Jeff's choice), and the accuracy run with hints on the real model.
 
 ## Tests
 

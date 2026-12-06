@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EmbodiedAgent: questions for Jeff</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --line: #8884; --soft: #8882; --accent: #7a3fd1; }
+  body { font: 16px/1.5 system-ui, "Segoe UI", sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid var(--line); padding-bottom: 0.3rem; }
+  .meta { opacity: 0.75; margin-top: 0; }
+  .q { border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: 6px; padding: 0.8rem 1rem; margin: 1rem 0; }
+  .q h3 { margin: 0 0 0.4rem; font-size: 1.05rem; }
+  .q p { margin: 0.4rem 0; }
+  .label { font-weight: 600; }
+  .blocks { color: var(--accent); font-size: 0.9rem; }
+  code { background: var(--soft); border-radius: 4px; padding: 0.1rem 0.35rem; font: 0.95em Consolas, monospace; }
+  .say { display: block; margin: 0.25rem 0 0.25rem 1rem; }
+  .answered { font-size: 0.82rem; }
+  .answered table { border-collapse: collapse; width: 100%; }
+  .answered th, .answered td { text-align: left; vertical-align: top; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--soft); }
+</style>
+</head>
+<body>
+
+<h1>Questions for Jeff</h1>
+<p class="meta">EmbodiedAgent. Last updated 6 Dec 2026, 16:35. Only questions that are waiting for you now are listed.
+To answer, type the line shown (or your own words) in the Claude Code window.</p>
+
+<h2>Waiting for you (1)</h2>
+
+<div class="q">
+  <h3>1. Does today's 5-minute push-to-talk run count as the 5-minute microphone run you were owed?</h3>
+  <p class="blocks">Needed before: closing the microphone card (P2-02).</p>
+  <p>In the first speech-to-text try on 6 Dec the phone streamed for 300 seconds: 3,729 pieces of sound, none lost. The
+  card asked for a 5-minute run, but it meant hands-free listening, and this one was push-to-talk.</p>
+  <p>To accept: <code class="say">mic run counts</code>. Alternative: <code class="say">mic run later</code> (I will
+  not start a hands-free run until you say).</p>
+</div>
+
+<h2>Already answered</h2>
+<div class="answered">
+<table>
+  <tr><th>When</th><th>Question</th><th>Your decision</th></tr>
+  <tr><td>6 Dec 2026, 16:35</td><td>Spoken replies (P2-05): which voice, and paid Claude calls now?</td><td>"voice: phone, build with stand-in". The phone's built-in voice speaks; no paid voice service. P2-05 is built and tested against a stand-in for Claude's stream, with no paid calls; paid replies stay "later". The "Syd" names check: "We'll worry about the Syd thing later".</td></tr>
+  <tr><td>6 Dec 2026, 16:18</td><td>Speech-to-text speed: about 330 ms from release to words, against the card's 300 ms (four tries on the phone, <code>docs/stt.md</code>)</td><td>"accept small.en float16 at 330 ms". <code>config.toml</code> now says <code>small.en</code> with <code>float16</code>.</td></tr>
+  <tr><td>6 Dec 2026, 15:24</td><td>Speech to text: keep it on the laptop, or also use a paid cloud service?</td><td>"speech to text: laptop only". The laptop's own model is the only engine; the plan's cloud steps for P2-04 are dropped (DEC-024).</td></tr>
+  <tr><td>6 Dec 2026, about 15:32</td><td>Gate G3, after try 3 (bigger button, words decoded on release, the phone saying them back)</td><td>"This is great." then "I stopped the test. G3: GO". Recorded in <code>docs/gates/G3.md</code>.</td></tr>
+  <tr><td>6 Dec 2026, about 15:15</td><td>Should the phone say your words back (free) when you let go, and may Claude answer (paid)?</td><td>"Let's start with the phone says your words back free and should have the ability to create API keys for Claude that can use credits in my account later". Echo back is being built; paid replies wait until you set up a key (<code>API-KEY-SETUP.md</code>) and turn paid calls on.</td></tr>
+  <tr><td>6 Dec 2026, about 15:00</td><td>Gate G3: push-to-talk on the phone (try at about 14:58: 5 presses, 0 audio lost, 4 sets of words came back; <code>docs/gates/G3.md</code>)</td><td>ADJUST, in your words: "the button should be bigger so it should be clear while I have that held; as soon as I release hold to talk that section is sent over to be translated ... I hold, I make a comment, I release, it is decoded, you reply." Being built now: bigger button that changes clearly while held; each utterance decoded as soon as you let go.</td></tr>
+  <tr><td>6 Dec 2026, about 14:38</td><td>Recognising faces with the camera (a requirement you gave, not a question I asked)</td><td>"I'd want the 'facial ID' to be just values, and not store any photographs of the person until it is 1) necessary, and 2) I am made aware of it." Start with your face. Not built yet: the camera cards wait on gate G2.</td></tr>
+  <tr><td>6 Dec 2026, about 14:35</td><td>Does the microphone button look and behave as you wanted?</td><td>"button: ok".</td></tr>
+  <tr><td>6 Dec 2026, about 14:33</td><td>The 5-minute microphone run</td><td>"mic run: later". Waiting for you to say when; I will not start it until you do.</td></tr>
+  <tr><td>6 Dec 2026, about 14:30</td><td>Which model should build the segmenter?</td><td>"model: switched" (to Opus).</td></tr>
+  <tr><td>6 Dec 2026, about 14:28</td><td>May I download the voice-detection package (Silero VAD)?</td><td>"install silero-vad: yes". The full package would also pull in PyTorch (several hundred MB), so I take only its small model file and run it with onnxruntime, which is already installed.</td></tr>
+  <tr><td>6 Dec 2026, 14:26</td><td>When does listening stop with push-to-talk? (DEC-051, in part)</td><td>"continue listening until that button is released (or 30 seconds until we get this worked out)". No pause ends it. The hands-free pause length is left open until hands-free is built.</td></tr>
+  <tr><td>6 Dec 2026, 14:26</td><td>How long may one stretch of speech be? (DEC-050)</td><td>"raise the cap to 30 seconds" (was 15).</td></tr>
+  <tr><td>6 Dec 2026, about 14:15</td><td>Should I load skills on my own initiative?</td><td>No: "do not proactively load skills you don't need".</td></tr>
+  <tr><td>6 Dec 2026, about 14:12</td><td>Raise the history-size bands that trigger a reset?</td><td>Yes ("raise the bands"): carry on under 150k, hand off over 200k, ceiling 250k.</td></tr>
+  <tr><td>6 Dec 2026, about 14:00</td><td>Push-to-talk or hands-free listening first?</td><td>"push-to-talk first".</td></tr>
+  <tr><td>6 Dec 2026, 13:17</td><td>DEC-023: what may be recorded, and pairing</td><td>As recommended: recordings encrypted or not written at all; on-screen pairing deferred; the microphone exists only in debug builds for now.</td></tr>
+  <tr><td>6 Dec 2026</td><td>Gate G1</td><td>ADJUST: the voice cards may start now; everything else still waits.</td></tr>
+  <tr><td>6 Dec 2026</td><td>Data on the phone</td><td>Nothing is pulled off the phone without your agreement; never financial data or passwords.</td></tr>
+  <tr><td>6 Dec 2026</td><td>The microphone indicator</td><td>One button, red ON while listening, grey OFF otherwise, in every build.</td></tr>
+</table>
+</div>
+
+</body>
+</html>

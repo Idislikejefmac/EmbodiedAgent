@@ -18,7 +18,7 @@ import pytest
 from stt_helpers import GOOD_FILES, make_model, tone
 
 from brain.config import REPO_ROOT, SCHEMA, ConfigError, SttConfig, load_config, parse_config, schema_paths
-from brain.limits import STT_CPU_THREADS_MAX
+from brain.limits import STT_CPU_THREADS_MAX, UTTERANCE_MAX_S
 
 pytestmark = pytest.mark.trace("T-P2-04-001", "T-P2-04-009")
 
@@ -37,10 +37,11 @@ def test_the_defaults_are_local_base_en_on_cpu_int8() -> None:
 
 
 def test_the_project_config_has_the_stt_section_for_this_machine() -> None:
-    """This machine has an RTX GPU: small.en on device auto. Everything else is the default."""
+    """This machine has an RTX GPU: small.en, device auto, float16 (Jeff, 6 Dec). Everything else is the default."""
     default = parse_config({}).stt
-    assert dataclasses.replace(load_config().stt, model=default.model, device=default.device) == default
-    assert (load_config().stt.model, load_config().stt.device) == ("small.en", "auto")
+    cfg = load_config().stt
+    assert dataclasses.replace(cfg, model=default.model, device=default.device, compute_type=default.compute_type) == default
+    assert (cfg.model, cfg.device, cfg.compute_type) == ("small.en", "auto", "float16")
 
 
 def test_every_stt_key_is_in_the_schema_and_nothing_else_is() -> None:
@@ -229,8 +230,8 @@ def test_stt_check_names_the_wrong_wav_format(child: Any, tmp_path: Path, kw: di
     assert code == 2 and text in out
 
 
-def test_stt_check_refuses_more_than_15_seconds_and_a_huge_file(child: Any, tmp_path: Path) -> None:
-    assert "longer than 15 s" in child("stt-check", str(wav(tmp_path / "s.wav", bytes(16 * 32000))))[1]
+def test_stt_check_refuses_more_than_the_utterance_limit_and_a_huge_file(child: Any, tmp_path: Path) -> None:
+    assert f"longer than {UTTERANCE_MAX_S} s" in child("stt-check", str(wav(tmp_path / "s.wav", bytes((UTTERANCE_MAX_S + 1) * 32000))))[1]
     big = tmp_path / "big.wav"
     big.write_bytes(b"RIFF" + bytes(2 * 1024 * 1024))
     code, out, err = child("stt-check", str(big))

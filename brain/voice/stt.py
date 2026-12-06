@@ -3,13 +3,13 @@ gate, and the faster-whisper engine.
 
     engine = LocalWhisperEngine(config.stt)           # or a FakeSttEngine in tests (tests/fakes/stt.py)
     engine.start("utt-1")                            # one utterance at a time; the utterance is the unit
-    for chunk in chunks:  engine.feed(chunk)          # AudioChunk: 16 kHz mono s16le, at most 15 s in all
+    for chunk in chunks:  engine.feed(chunk)          # AudioChunk: 16 kHz mono s16le, at most UTTERANCE_MAX_S in all
     result = await engine.finish()                    # SttResult: cleaned text and timings
     engine.cancel()                                   # drop the open utterance and any decode still waiting
     engine.close()
 
 Inputs and limits (brain/limits.py A.6): a chunk must be an AudioChunk of 16 kHz, one channel, pcm_s16le, at most
-AUDIO_IN_MAX_CHUNK_BYTES; at most STT_CHUNKS_MAX chunks and UTTERANCE_MAX_BYTES (15 s) per utterance; anything else
+AUDIO_IN_MAX_CHUNK_BYTES; at most STT_CHUNKS_MAX chunks and UTTERANCE_MAX_BYTES (30 s) per utterance; anything else
 raises SttBadAudio and changes nothing. An utterance shorter than UTTERANCE_MIN_MS, or digital silence, gives a clean
 empty result without touching the model. Transcripts are cleaned (NFKC, no control or invisible characters, one
 line, at most STT_MAX_CHARS) and Whisper's silence hallucinations are dropped (see `filter_transcript`).
@@ -49,7 +49,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NewType
@@ -62,6 +62,7 @@ from ..limits import (AUDIO_IN_MAX_CHUNK_BYTES, AUDIO_IN_RATE_HZ, STT_BEAM_SIZE,
                       STT_LOGPROB_FLOOR, STT_MAX_CHARS, STT_NO_SPEECH_MAX, STT_PENDING_MAX, STT_PHANTOM_LOGPROB_FLOOR,
                       STT_PHANTOM_NO_SPEECH, STT_REPEAT_MAX, STT_SILENCE_RMS, STT_UNAVAILABLE_S, STT_WARM_AUDIO_S,
                       STT_WARM_LEVEL, STT_WARM_TIMEOUT_S, UTTERANCE_MAX_BYTES, UTTERANCE_MAX_S, UTTERANCE_MIN_MS)
+from .hints import clean_hints
 from .modelstore import ModelStoreError, verify_model
 
 Pcm16 = NewType("Pcm16", bytes)  # little-endian signed 16-bit mono samples, 16 kHz (the engine's own buffer)
@@ -562,9 +563,10 @@ class LocalWhisperEngine(BufferedSttEngine):
     def __init__(self, config: SttConfig, *, factory: ModelFactory | None = None,
                  decode_timeout_s: float = STT_DECODE_TIMEOUT_S, load_timeout_s: float = STT_LOAD_TIMEOUT_S,
                  pending_max: int = STT_PENDING_MAX, vad_filter: bool = True,
-                 warm_timeout_s: float = STT_WARM_TIMEOUT_S) -> None:
+                 warm_timeout_s: float = STT_WARM_TIMEOUT_S, hints: Sequence[str] = ()) -> None:
         super().__init__()
         self.config = config
+        self.hints = clean_hints(hints)  # names and places, checked here (ValueError); passed as `hotwords` to each decode
         self._factory = factory or _default_factory
         self._decode_timeout_s, self._load_timeout_s = decode_timeout_s, load_timeout_s
         self._warm_timeout_s = warm_timeout_s
@@ -709,11 +711,12 @@ class LocalWhisperEngine(BufferedSttEngine):
         seen = 0
         audio = self._to_float(job.pcm)
         try:
+            extra = {"hotwords": " ".join(self.hints)} if self.hints else {}
             segments, info = model.transcribe(
                 audio, language="en", task="transcribe", beam_size=STT_BEAM_SIZE, temperature=0.0,
                 condition_on_previous_text=False, vad_filter=self._vad, without_timestamps=True,
                 no_speech_threshold=STT_NO_SPEECH_MAX, log_prob_threshold=-STT_LOGPROB_FLOOR,
-                compression_ratio_threshold=STT_COMPRESSION_MAX, word_timestamps=False)
+                compression_ratio_threshold=STT_COMPRESSION_MAX, word_timestamps=False, **extra)
             for seg in segments:  # the decode is lazy: it runs one 30 s window at a time as this loop asks
                 if job.stop.is_set():
                     raise SttCancelled("the utterance was cancelled while it was decoded")

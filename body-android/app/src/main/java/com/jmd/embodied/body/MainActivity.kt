@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -26,6 +28,12 @@ class MainActivity : Activity(), BrainLink.Listener {
     private lateinit var target: EditText
     private lateinit var logView: TextView
     private lateinit var notice: TextView
+    private lateinit var micButton: Button
+    private var talkButton: Button? = null
+    private var micLive = false
+    private var muted = false
+    private var talkHeld = false
+    private var micPermitted: Boolean? = null  // as last seen; the permission can be granted in Settings too
     private val lines = ArrayDeque<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +49,52 @@ class MainActivity : Activity(), BrainLink.Listener {
         val poke = Button(this).apply {
             text = "Poke"
             setOnClickListener { BrainLink.poke() }  // one event per 3 s at most; says in the log if it was not sent
+        }
+        muted = LinkSettings.loadMuted(this)
+        // The one microphone control: red and ON exactly while the recorder is open, grey and OFF otherwise.
+        // Tapping it while ON switches the microphone off (and blocks it); tapping while OFF blocks or allows.
+        micButton = Button(this).apply {
+            textSize = 20f
+            isAllCaps = false
+            setPadding(pad, pad, pad, pad)
+            setOnClickListener {
+                muted = if (micLive) true else !muted
+                BrainLink.setMuted(this@MainActivity, muted)
+            }
+        }
+        // Push-to-talk: big, and unmistakable while held (green, not the red of the microphone button), but
+        // green only while the microphone is really live; held while it is off, it says so in grey.
+        // The look changes in the same branches that call setPtt (and when the microphone changes while held),
+        // so look and state cannot disagree.
+        val density = resources.displayMetrics.density
+        val talkHeight = maxOf((160 * density).toInt(), resources.displayMetrics.heightPixels / 3)
+        val talk = Button(this).apply {
+            isAllCaps = false
+            textSize = 28f
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, talkHeight)
+                .apply { topMargin = pad; bottomMargin = pad }
+            showTalkLook(this, false)
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        BrainLink.setPtt(true); v.isPressed = true; showTalkLook(this, true)
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        BrainLink.setPtt(false); v.isPressed = false; showTalkLook(this, false)
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY_RELEASE)
+                        v.performClick()
+                    }
+                    MotionEvent.ACTION_CANCEL -> { BrainLink.setPtt(false); v.isPressed = false; showTalkLook(this, false) }
+                }
+                true
+            }
+        }
+        talkButton = talk
+        val micNote = TextView(this).apply {
+            textSize = 13f
+            text = "The microphone runs only while the brain is connected and asks to listen. Its sound goes to " +
+                "the brain on your laptop and is not saved on this phone. The button above is red and says ON whenever it is running."
         }
         val echoButton = Button(this).apply {
             text = "Echo test (1,000 x 100 kB)"
@@ -62,6 +116,11 @@ class MainActivity : Activity(), BrainLink.Listener {
             addView(connect)
             addView(stop)
             addView(poke)
+            addView(micButton)
+            if (MicFactory.BUILT) {
+                addView(talk)
+                addView(micNote)
+            }
             addView(echoButton)
             addView(arCheck)
             addView(logView)
@@ -73,11 +132,46 @@ class MainActivity : Activity(), BrainLink.Listener {
         BrainLink.addListener(this)
         onState(BrainLink.state, BrainLink.detail)
         onEcho(BrainLink.echoRunning)
+        onMic(BrainLink.micLive, muted, BrainLink.micNote)
+        BrainLink.showMicState(this)
     }
 
     override fun onResume() {
         super.onResume()
         showNotificationNotice()
+        // Granted (or taken away) in Android's Settings while we were away: let the link offer audio_in now,
+        // not only after Stop and Connect.
+        if (MicFactory.BUILT) {
+            val now = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val before = micPermitted
+            micPermitted = now
+            if (before != null && before != now) BrainLink.micPermissionChanged()
+        }
+    }
+
+    override fun onPause() {
+        BrainLink.setPtt(false)  // a held button must not stay held when the screen goes away
+        talkButton?.let { it.isPressed = false; showTalkLook(it, false) }
+        super.onPause()
+    }
+
+    /** See [TalkLook]: green LISTENING only while held and the microphone is live. */
+    private fun showTalkLook(b: Button, held: Boolean) {
+        talkHeld = held
+        val look = TalkLook.of(held, micLive)
+        b.text = look.label
+        b.setBackgroundColor(look.argb)
+        b.setTextColor(Color.WHITE)
+    }
+
+    override fun onMic(live: Boolean, muted: Boolean, note: String) = runOnUiThread {
+        micLive = live
+        this.muted = muted
+        micButton.text = "${if (live) "MICROPHONE ON" else "MICROPHONE OFF"}\n$note"
+        micButton.setBackgroundColor(if (live) Color.rgb(200, 20, 20) else Color.rgb(120, 120, 120))
+        micButton.setTextColor(Color.WHITE)
+        micButton.isEnabled = MicFactory.BUILT
+        talkButton?.let { showTalkLook(it, talkHeld) }  // the microphone went on or off while the button is held
     }
 
     override fun onDestroy() {
@@ -96,6 +190,13 @@ class MainActivity : Activity(), BrainLink.Listener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         showNotificationNotice()
+        if (requestCode == REQUEST_CONNECT) {
+            // Whatever was answered, connect: the link works without either permission (no status
+            // notification, no microphone). Started here, after the answer, so the service can hold the
+            // microphone from its first moment if that was granted.
+            LinkService.connect(this)
+            BrainLink.micPermissionChanged()
+        }
     }
 
     private fun saveAndConnect() {
@@ -105,8 +206,12 @@ class MainActivity : Activity(), BrainLink.Listener {
             return
         }
         LinkSettings.save(this, parsed.first, parsed.second)
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)  // for the link notification
+        val wanted = mutableListOf(Manifest.permission.POST_NOTIFICATIONS)  // for the link notification
+        if (MicFactory.BUILT) wanted += Manifest.permission.RECORD_AUDIO  // explained on screen (the note under Mute)
+        val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQUEST_CONNECT)  // connects when answered
+            return
         }
         LinkService.connect(this)
     }
@@ -134,6 +239,10 @@ class MainActivity : Activity(), BrainLink.Listener {
         while (lines.size > 20) lines.removeLast()
         logView.text = lines.joinToString("\n")
     }
+
+    private companion object {
+        const val REQUEST_CONNECT = 1
+    }
 }
 
 /**
@@ -153,6 +262,13 @@ object LinkSettings {
     fun save(ctx: Context, host: String, port: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("host", host).putInt("port", port).apply()
+    }
+
+    /** The microphone mute switch; remembered so a muted phone stays muted after a restart. */
+    fun loadMuted(ctx: Context): Boolean = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("mic_muted", false)
+
+    fun saveMuted(ctx: Context, muted: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("mic_muted", muted).commit()
     }
 
     fun loadToken(ctx: Context): ByteArray? =

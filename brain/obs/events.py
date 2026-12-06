@@ -149,6 +149,15 @@ _ALL = [
     # ---- reserved for later cards: named so they only have to emit them ----
     _t("speech.stt", "speech", "INFO", "a transcript arrived (vendor, ms, character count; never the words)",
        card="P2-04"),
+    _t("speech.stt_retry", "speech", "WARNING", "an utterance could not be transcribed: which attempt, the error name, "
+       "whether a retry follows (never the words)", card="P2-04"),
+    _t("speech.release_to_text", "speech", "INFO", "one utterance's time from the end of speech (release) to its text "
+       "(utterance id, ms, decode ms, audio seconds, character count; never the words)", card="P2-04"),
+    _t("speech.started", "speech", "INFO", "the segmenter opened an utterance (utterance id, trigger push_to_talk "
+       "or vad, start time on the brain and body clocks, stream id)", card="P2-03"),
+    _t("speech.ended", "speech", "INFO", "the segmenter ended an utterance (utterance id, reason, kept or too "
+       "short, forced by the 30 s cap, times, held and speech ms, lost chunks, audio bytes; never the audio)",
+       card="P2-03"),
     _t("speech.tts", "speech", "INFO", "speech was synthesized (vendor, ms, character count)", status="reserved",
        card="P2-01"),
     _t("identity.decision", "identity", "INFO", "a recognition decision (band, evidence kinds; never a template)",
@@ -196,7 +205,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "message.ack": ("link.unconsumed",),
     "message.image": ("link.unconsumed",),
     "message.pose": ("link.unconsumed",),
-    "message.audio_in": ("link.unconsumed",),
+    "message.audio_in": ("body.audio",),
     "message.tracking_state": ("link.unconsumed",),
     "message.command": ("body.status", "body.request"),
     "body_method.start": ("body.start",),
@@ -221,6 +230,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "cli_command.brain.body-check": ("tool.call", "tool.result"),
     "cli_command.brain.demo-trace": ("demo.step", "turn.start", "turn.end"),
     "cli_command.brain.stt-check": ("speech.stt",),
+    "cli_command.brain.mic-check": ("body.stream", "body.audio"),
     "cli_command.brain.chat": ("turn.start", "turn.end", "model.call_start", "model.call_end", "cost.update"),
     "message.speak_local": ("body.speak", "body.request"),
 }

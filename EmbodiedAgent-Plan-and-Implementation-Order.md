@@ -851,6 +851,16 @@ Anthropic's cookbook reached 1.48 s to first audio with sentence-by-sentence str
 
 **Goal.** Each utterance gets a final transcript within about 150 ms of its end, through a swappable STT interface.
 
+**Changed 6 Dec 2026 (Jeff: "speech to text: laptop only", DEC-024).** The local faster-whisper engine on the GPU is
+the primary and only engine; steps 2, 3 and 6 (cloud vendor, its terms, a second engine) are dropped.
+
+**Acceptance, 6 Dec 2026.** Four tries on the phone, push-to-talk at about 1 m, no audio lost (`docs/stt.md`). With
+`small.en` on the GPU: 16 of 20 sentences fully right on the first try (17 if "cat's" counts), then 9 of 10 on each of
+two more; the median from release to text was about 330 ms (best try 271 ms, with the less accurate `base.en`). The
+acceptance test asks for a median under 300 ms and 18 of 20 correct, so the speed is a little over. Jeff, 16:18:
+"accept small.en float16 at 330 ms". The speed half is accepted by him; accuracy (9 of 10) is at the standard. The
+"Syd" hint check is still owed.
+
 **Why it matters.** Goal 3.
 
 **Steps**

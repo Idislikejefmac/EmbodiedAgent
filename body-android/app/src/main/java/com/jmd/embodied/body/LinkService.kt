@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 
 /**
  * Keeps the brain link alive while the app is not on screen (phone locked, or another app in front).
@@ -25,6 +26,9 @@ class LinkService : Service(), BrainLink.Listener {
     private var foreground = false
     @Volatile private var destroyed = false  // a state posted after onDestroy must not re-post the notification
     private val main = Handler(Looper.getMainLooper())
+    // Touched only on the main thread: the link's state text and whether the recorder is open (MicNotice).
+    private var linkText = "Connecting to the brain"
+    private var micLive = false
 
     override fun onCreate() {
         super.onCreate()
@@ -36,8 +40,21 @@ class LinkService : Service(), BrainLink.Listener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CONNECT -> {
-                startForeground(NOTIFICATION_ID, notification("Connecting to the brain"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                linkText = if (BrainLink.isRunning) "Connected to the brain" else "Connecting to the brain"
+                micLive = BrainLink.micLive
+                val text = MicNotice.text(linkText, micLive)
+                // With the microphone type when this build has one and the permission is granted. Android
+                // refuses that type when the app is not on screen (a Connect sent over adb): then the link
+                // still runs, without the microphone (the phone gives the app silence).
+                val withMic = MicFactory.usable(this)
+                try {
+                    startForeground(NOTIFICATION_ID, notification(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        (if (withMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0))
+                } catch (e: SecurityException) {
+                    if (!withMic) throw e
+                    Log.w(BrainLink.TAG, "service: the microphone type was refused (app not on screen?); running without it")
+                    startForeground(NOTIFICATION_ID, notification(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                }
                 foreground = true
                 val (host, port) = LinkSettings.load(this)
                 BrainLink.start(applicationContext, host, port)
@@ -74,7 +91,7 @@ class LinkService : Service(), BrainLink.Listener {
 
     private fun applyState(state: BrainLink.State, detail: String) {
         if (destroyed) return
-        val text = when (state) {
+        linkText = when (state) {
             BrainLink.State.CONNECTED -> "Connected to the brain ($detail)"
             BrainLink.State.CONNECTING -> "Connecting to the brain"
             BrainLink.State.WAITING -> "No link to the brain, retrying (gives up after 3 min)"
@@ -83,8 +100,25 @@ class LinkService : Service(), BrainLink.Listener {
         }
         if (state == BrainLink.State.STOPPED || state == BrainLink.State.NOT_PAIRED) {
             finish()
-        } else if (foreground) {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+        } else {
+            showNotification()
+        }
+    }
+
+    /** Called on the link thread whenever the recorder opens or closes: the notification says so (off screen
+     * too), and goes back to the link's state after. */
+    override fun onMic(live: Boolean, muted: Boolean, note: String) {
+        main.post {
+            if (!destroyed && micLive != live) {
+                micLive = live
+                showNotification()
+            }
+        }
+    }
+
+    private fun showNotification() {
+        if (foreground) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(MicNotice.text(linkText, micLive)))
         }
     }
 

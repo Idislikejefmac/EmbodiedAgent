@@ -487,10 +487,10 @@ def test_a_good_wav_is_read(tmp_path: Path) -> None:
     assert read_wav_pcm16k(wav(tmp_path / "a.wav", pcm)) == pcm
 
 
-def test_exactly_15_seconds_is_read_and_one_sample_more_is_refused(tmp_path: Path) -> None:
+def test_exactly_the_utterance_limit_is_read_and_one_sample_more_is_refused(tmp_path: Path) -> None:
     ok = bytes(UTTERANCE_MAX_S * 16000 * 2)
     assert len(read_wav_pcm16k(wav(tmp_path / "a.wav", ok))) == len(ok)
-    with pytest.raises(WavError, match="longer than 15 s"):
+    with pytest.raises(WavError, match=f"longer than {UTTERANCE_MAX_S} s"):
         read_wav_pcm16k(wav(tmp_path / "b.wav", ok + b"\0\0"))
 
 

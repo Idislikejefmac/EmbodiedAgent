@@ -1,23 +1,63 @@
 # Where the project stands
 
-The current state. [`../CLAUDE.md`](../CLAUDE.md) is the entry point and loads this file. Last updated 25 Nov 2026.
+The current state. [`../CLAUDE.md`](../CLAUDE.md) is the entry point and loads this file. Last updated 6 Dec 2026.
 Update it whenever a session ends with the state changed.
 
 ## Now
 
-- **At gate G1, a hard stop.** All of Phase 0 (P0-01 to P0-07) is built. No new feature card starts until Jeff runs the
-  G1 hands-on test and chooses GO, ADJUST or NO-GO. The record and checklist: [`gates/G1.md`](gates/G1.md) (a draft).
+- **G1 is ADJUST (Jeff, 6 Dec): the voice cards may start; everything else still waits.** All of Phase 0 is built.
+  **P2-02 (microphone) is built and heard on the phone on 6 Dec, not committed:** `python -m brain mic-check --body
+  phone --seconds 12 --transcribe` gave 148 chunks, 0 lost, echo canceller and noise suppressor on, and the local
+  speech model printed Jeff's words. Still owed on P2-02: the 5-minute loss run, steps 5 and 8 (saved recordings wait
+  for an encrypted store, DEC-023) and on-screen pairing (deferred by Jeff; only debug builds have a microphone). The
+  README and the body documents were updated on 6 Dec. Next: P2-03 (segmenter), then the P2-04 wiring; gate G3 after P2-03. The real-model G1
+  checklist is still owed ([`gates/G1.md`](gates/G1.md)). State of this work: [`lanes/EmbodiedAgent.md`](lanes/EmbodiedAgent.md).
 - **The 24 Nov work below is committed and pushed** to `main` (the commit after `0520566`). Commit and push only when
   Jeff asks.
 - **The full chaos run passed on `7fbd7ca`** (25 Nov: seeds 1 to 5, 23,615 of 23,615 pass, all invariants held, about
   11 minutes), recorded in `gates/G1.md`. It stays valid while only documents change. Run
   `python -m brain chaos --full` when Jeff asks, with no Android build running (low memory stopped an earlier run).
-- **The phone has an older app build.** The Android sources changed on 24 Nov; install the new debug APK before G1.
+- **The phone has the 6 Dec G3 debug build (about 15:05: the big green push-to-talk button), from uncommitted
+  source, used for G3 tries 2 and 3. It includes the earlier changes:** the loudspeaker change
+  (`AndroidSpeech.kt`) plus the microphone, with one button that is red and reads MICROPHONE ON exactly while the
+  recorder is open and grey MICROPHONE OFF otherwise (Jeff's requirement, 6 Dec). Android unit tests, both lints and
+  the debug build passed. The full chaos run was on `7fbd7ca`, before all of this.
+
+- **Lane handoff and `/back` added on 6 Dec, not committed:** `LANE_RULES.md`, `tools/history_size.py` with its test,
+  `.claude/skills/back/`, and a few lines in `CLAUDE.md`. This window is lane `EmbodiedAgent`
+  (`lanes/EmbodiedAgent.md`); `/back` worked after a real clear on 6 Dec.
+
+- **6 Dec, afternoon (uncommitted):** Jeff answered DEC-050 (utterance limit 30 s, now in `brain/limits.py`; the
+  affected tests and mypy pass, the full pytest was not repeated) and DEC-051 for push-to-talk (listen until
+  release, or 30 s). He approved the Silero voice-detection model (only its ONNX file, without PyTorch), said
+  "button: ok" and "mic run: later", and set the face rule (stored as values only, no photographs unless needed and
+  he is told; `testing/DECISIONS.md`). **P2-03 (segmenter) is built. Gate G3 is GO (Jeff, 6 Dec about 15:32), after three
+  tries on the phone ([`gates/G3.md`](gates/G3.md)).** His ADJUST was built first and tried: a big green "LISTENING"
+  button, decoding as soon as the button is released with a 250 ms tail (`PTT_TAIL_MS`), and `mic-check --echo`, where
+  the phone says "I heard: ..." (free). Release to text took 0.3 to 0.45 s. Claude's spoken reply waits for paid
+  calls; Jeff will set up the key "later".
+- **6 Dec, after G3 (uncommitted):** P2-04's laptop-only parts are built: name hints from `data/stt_hints.txt`,
+  timeout plus one retry and then a spoken "I didn't catch that.", and a `speech.release_to_text` event. Jeff chose
+  "speech to text: laptop only" (DEC-024), so the plan's cloud steps are dropped. Two read-only Fable audits found
+  13 medium or low defects and no high ones, in the mic link and phone and in the voice pipeline. All are fixed with
+  tests. Full pytest then passed: 2,847 passed, 0 failed. Quick chaos passed (39 s). The Android unit tests, lints and
+  build passed. The new phone build is installed, and try 4 on the phone was clean (`gates/G3.md`). P2-04's
+  acceptance test was run on the phone (four tries, 6 Dec): small.en float16, 9 of 10 right, median 330 ms; Jeff
+  accepted it ("accept small.en float16 at 330 ms"; `config.toml` and `stt.md` updated, uncommitted). Still owed on
+  P2-04: the "Syd" hint check on the real model (needs Jeff's list of names). Open questions
+  for Jeff live in [`questions.html`](questions.html). One order-dependent failure was seen once:
+  `tests/test_lint.py::test_e1b_every_gate_has_its_edge_tests_or_is_in_the_baseline` failed after the chaos tests
+  in a batch run and passed when rerun; cause not investigated.
 
 ## Next, in order
 
-1. Jeff: G1 hands-on test (`gates/G1.md`). It needs decisions on paid calls (`[models] allow_live_calls`, false now)
-   and DEC-109 (sign test with a simulated picture at G1, camera at G2; recommended).
+1. Voice, after G3 GO: P2-04's acceptance test is done and accepted by Jeff; the "Syd" check is owed. Next card: P2-05
+   (text to speech with sentence streaming). G4 needs P2-06, which also depends on P1-03 (blocked behind P1). Jeff, 6 Dec, wants to press,
+   speak, release and hear Claude answer: the echo does this for free now; the real answer needs paid calls
+   ("later"). P2-02's owed items stay (above).
+   Owed by Jeff: the G1 hands-on test with the real model (`gates/G1.md`). It needs decisions on paid calls
+   (`[models] allow_live_calls`, false now) and DEC-109 (sign test with a simulated picture at G1, camera at G2;
+   recommended).
 2. Before P1-01: decisions DEC-054 (image policies), DEC-016 (no separate image decoding process for v1), DEC-040 (who
    may turn quiet mode off; unlocks H-17). All three have recommendations in [`testing/DECISIONS.md`](testing/DECISIONS.md);
    **none is answered**. Also the media gate (docs/testing/50 section 4.D) is not built as far as a search shows.
@@ -35,6 +75,8 @@ Update it whenever a session ends with the state changed.
 | X-01 chaos harness | Stages 1a and 1b; `tests/trace_map.toml` says in progress | [`chaos.md`](chaos.md) |
 | X-02 live trace and crash barrier | Built | [`observability.md`](observability.md) |
 | Profiles | Built | [`profiles.md`](profiles.md) |
+| P2-02 microphone over the link | Built 6 Dec; owed items in "Now" | [`../protocol/v0.md`](../protocol/v0.md) section 4.7 |
+| P2-03 segmenter (Silero VAD on onnxruntime, push-to-talk and hands-free) | Built 6 Dec; G3 GO 6 Dec | [`vad.md`](vad.md), [`gates/G3.md`](gates/G3.md) |
 | P2-04 speech to text (local half) | Built ahead of order | [`stt.md`](stt.md) |
 
 ## 24 Nov 2026 session
@@ -49,7 +91,12 @@ Update it whenever a session ends with the state changed.
 - **H-14 partly:** Android lint (`lintDebug`, `lintRelease`) passes after declaring the camera feature optional.
 - **H-03 partly:** `requirements.lock` and `tools/make_lockfile.py`, checked by `tests/test_lockfile.py`.
 
-Last verification, same day: pytest 2,673 passed, 7 skipped, 24 deselected, 2 expected failures; mypy clean; hostile
+Verification on 6 Dec after P2-02, the `ptt` schema change and the `mic_blocked` change: pytest 2,713 passed, 7
+skipped, 24 deselected, 2 expected failures; mypy clean (84 files); Android unit tests, both lints and the debug build
+passed. The history bands were raised to 150k and 200k after that run started; `tests/test_history_size.py` passed
+afterwards. Quick chaos passed (38 s, over its 30 s budget as before). Full chaos was not run.
+
+Verification on 24 Nov: pytest 2,673 passed, 7 skipped, 24 deselected, 2 expected failures; mypy clean; hostile
 corpus up to date; quick chaos 2,479 of 2,479; Android unit tests, both lints and the debug build passed. Pytest and
 mypy ran after the last code change.
 
@@ -60,10 +107,12 @@ mypy ran after the last code change.
 | Phone and Python disagree (H-02) | 61 listed corpus cases in `HostileCorpusTest.kt`: org.json accepts malformed JSON (16), duplicate keys (4), payloads not checked against the schema (39), two stricter cases. Plus one token-trimming case |
 | Android checks (H-14) | No detekt; no release-absence or manifest checklist (`tools/android_checklist.py` does not exist) |
 | Lockfile (H-03) | An install from it has never been completed (a trial was stopped for downloading too slowly). Hashes came from this laptop's configured package feed. `pip-audit` waits on DEC-101; no `docs/licences.md` |
-| Other hardening | H-15 (phone token in the Keystore) before P2-02; H-17 on DEC-040; H-35 before P4-08. List and older status: docs/testing/50 section 4.A |
+| Microphone (P2-02) | On-screen pairing not built (deferred by Jeff, 6 Dec). No encrypted recording store, so nothing is saved (DEC-023). The phone's `mic_blocked` event now comes from Android's own word that it is silencing the recorder (6 Dec; before, it counted zero samples and fired in a quiet room); unit tested, never seen firing on the phone, and the brain does nothing with it yet. The brain does not yet refuse `start_audio_in` for an adb-paired token (docs/testing/20, T-P2-02-011, 019) |
+| Port in use (found 6 Dec, not fixed) | Starting `mic-check` while another brain holds port 8765 ends in the crash barrier ("unexpected OSError reached main()", file in `data/crash/`) instead of a plain message |
+| Other hardening | H-15 (phone token in the Keystore), not done before P2-02; H-17 on DEC-040; H-35 before P4-08. List and older status: docs/testing/50 section 4.A |
 | Traceability | `tools/trace.py check` fails with 18 or 19 problems: risks without tests, and 9 mismatches between trace markers and docstrings in the P0-07 tests. Commit `0520566` shows the same 18. Run `tools/trace.py collect` first: `check` reuses `data/trace/collected.json` even when it is stale. The count varies because the owner of R-SYS-16 is a tie broken by hash order |
 | Quick chaos is slow | About 42 s against its 30 s budget on 24 Nov; cause not investigated |
-| Outdated text in code | `brain/obs/health.py` DEFAULTS says there is no speech output yet; the `brain/obs/state.py` docstring calls the spend counters placeholders. Fix with the next code change |
+| Outdated text in code | The `brain/obs/state.py` docstring calls the spend counters placeholders. Fix with the next code change |
 | Real-vendor pytest | No record that `tests/test_real_vendor.py --run-real-vendor` has been run |
 | Step 0 scope | docs/testing/50 section 2.1 asks more of a gate than the plan; proposal in `gates/G1.md`, not agreed |
 | Company laptop | It will be returned: data must be moved off and securely deleted first (DEC-020, DEC-021 open). The migration tool leaves out `profiles/` (see [`migration.md`](migration.md)) |
