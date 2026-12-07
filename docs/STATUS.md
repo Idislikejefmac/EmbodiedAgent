@@ -152,5 +152,8 @@ mypy ran after the last code change.
   `.\gradlew.bat testDebugUnitTest lintDebug lintRelease assembleDebug --offline`, then `.\gradlew.bat --stop`. The
   Kotlin compiler process stays running after `--stop` (about 2 GB); on this 16 GB laptop end it before a full chaos run,
   checking first that it is not another project's (`PersonalAssistant` also builds here).
+- A phone check (`mic-check`, `tts-check`) holds port 8765 for its full `--seconds`, even after the phone
+  disconnects: stop it before starting the next (a second one exits 2 with a one-line message). Python output
+  redirected to a file is buffered: use `python -u`.
 - The documents in `docs/testing/` (apart from short later status notes) are the 13 Nov test design, written against commit `bc7610c`. Their "exists" and
   "planned" statements are older than the code: verify in the source before relying on them.

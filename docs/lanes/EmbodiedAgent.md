@@ -4,8 +4,11 @@ Written as in [`../LANE_RULES.md`](../LANE_RULES.md) section 3.
 
 ## 1. Written
 
-6 Dec 2026 19:50, lane `EmbodiedAgent`, history about 165k. Branch `main` at `4f864fb` (pushed). Window colour:
-purple (remind Jeff: "Type: /color purple"). Model: Opus.
+7 Dec 2026 07:17 (first written 6 Dec 19:50), lane `EmbodiedAgent`, history 72k. Branch `main` at `bfba196`
+(pushed; holds all the 6 Dec work and the 7 Dec status update). Since then only this file and STATUS.md "How to
+work here" changed, not committed. Window colour: purple (remind Jeff: "Type: /color purple"). Model: Opus.
+Jeff, 7 Dec about 07:15: he will pick this up later and asked that all pending work, questions and learnings be
+kept in the documents.
 
 ## 2. Read first
 
@@ -35,7 +38,9 @@ Nothing running. All subagents have reported.
 
 ## 5. Uncommitted changes
 
-None: all committed and pushed on 7 Dec. What that commit holds (45 entries, all this lane's):
+Only two, from 7 Dec after `bfba196`: this file (refreshed), and `STATUS.md` "How to work here" (two working notes
+moved in from section 10). Everything else was committed and pushed in `bfba196`, which holds (45 entries, all this
+lane's):
 - P2-05: `brain/voice/tts.py`, `ttscheck.py`, `brain/agent/loop.py`, `scripted.py` (stand-in model), `chat.py`,
   `__main__.py`, `body/link.py`, `body/sim.py`, Kotlin `Speech.kt`, `AndroidSpeech.kt`, `BrainLink.kt`, `Limits.kt`,
   tests `test_tts.py`, `test_tts_audit.py`, `SpeechTest.kt`; protocol 4.8 to 4.10.
@@ -70,7 +75,7 @@ drops a hands-free transcript only with at least 7 words and 0.85 of letters in 
 ## 8. Open questions
 
 For Jeff, in `questions.html`: `mic run counts` or `mic run later`; `pairing record: yes, refuse later` or
-`pairing record: wait` (my recommendation: the first). Whether to commit: `commit`.
+`pairing record: wait` (my recommendation: the first). Whether to commit the two small document edits made after `bfba196`: `commit`.
 For myself: `test_lint.py::test_e1b` fails only in subset runs (built for the full collection); passes in full runs.
 
 ## 9. Checks
@@ -82,8 +87,8 @@ Full chaos not run. Nothing tried on the phone since P2-04's acceptance trials.
 
 ## 10. Only this session knows
 
-- A phone check holds port 8765 for its full `--seconds` even after Jeff disconnects; stop it before starting the
-  next (it now exits with a plain message instead of crashing).
+- The port-8765 hold and `python -u` notes now live in STATUS.md "How to work here".
+- The handoff said 44 changed entries on 6 Dec; there were 45 (48 files once `docs/audits/` was expanded). Nothing was
+  missing; the count was simply off.
 - Use the Monitor tool with an until-loop to wait for "listening for" in a check's output; `Start-Sleep` chains are
   blocked.
-- Python output redirected to a file is buffered; use `python -u`.
