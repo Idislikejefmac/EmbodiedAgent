@@ -76,8 +76,16 @@ lists them too (`event_type.*`), so adding or removing one is reviewed.
   WARNING for the 80 percent warning and a stale price table), `budget.stop`, `prompt.capture_ref` (the record id
   and byte count of an entry in the PRIVATE capture file; full prompts never enter the event stream). Field names
   avoid the redacted words: token counts are `in_tok`, `out_tok`, `cache_read_tok`, `cache_write_tok`.
+- Streamed speech (live since P2-05, `docs/tts.md`): `speech.sentence` (a sentence went to the body, or could not),
+  `speech.playback` (the body started or finished one: send-to-start, gap, first audio, silence after a cancel; a
+  start after a cancel is a WARNING), `speech.reply_end` (a reply's numbers and `within_targets`),
+  `speech.reply_cancelled`, `speech.filler`. Never the words.
+- Echo handling (live since 6 Dec 2026, P2-07 steps 1 to 4, `docs/vad.md`): `speech.gated` (a hands-free utterance
+  overlapped the body's own speech and was dropped before speech to text), `speech.own_voice` (a transcript matched
+  what the body just said; dropped), `speech.barge_in` (a push-to-talk press cancelled the body's speech).
+  `body.mic_ended` (WARNING): the body ended microphone capture by itself and the open microphone streams were ended.
 - **Reserved for later cards** (named and documented, so the card only calls `emit`): `speech.tts`
-  (P2), `identity.decision` (P3-10). `speech.stt` is live since P2-04 (`docs/stt.md`). The health panel maps `model.call_end` (model_vendor), `speech.*` and
+  (a synthesizing voice, if one is ever chosen), `identity.decision` (P3-10). `speech.stt` is live since P2-04 (`docs/stt.md`). The health panel maps `model.call_end` (model_vendor), `speech.*` and
   `budget.*` to their sources.
 
 Types marked `crash` (`supervisor.crashed`, `tool.failed`, `process.crash`) report an exception nothing

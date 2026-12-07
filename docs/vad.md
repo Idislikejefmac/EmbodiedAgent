@@ -103,13 +103,103 @@ milliseconds from release to text print at once. Decodes run one at a time off t
 
     .\.venv\Scripts\python -m brain mic-check --body phone --seconds 60 --segment push-to-talk --transcribe --echo
 
-With `--echo` (it needs both `--segment` and `--transcribe`) the body speaks "I heard: <words>" (or "I heard nothing.") as soon as each utterance is decoded, through the body's own speech, interrupting any earlier echo; a failed speech request prints one line and listening carries on. No model call is made and nothing is written. Push-to-talk records only while the button is held, so the echo is not heard back; hands-free with `--echo` may hear itself (not fixed yet).
+With `--echo` (it needs both `--segment` and `--transcribe`) the body speaks "I heard: <words>" (or "I heard nothing.") as soon as each utterance is decoded, through the body's own speech, interrupting any earlier echo; a failed speech request prints one line and listening carries on. No model call is made and nothing is written. Push-to-talk records only while the button is held, so the echo is not heard back; hands-free utterances that start while the body speaks are dropped by the half-duplex gate (below).
+
+## Echo handling (card P2-07 steps 1 to 4, built 6 Dec 2026)
+
+Built ahead of P2-06 with Jeff's go on 6 Dec 2026, in `brain/voice/duplex.py`. `mic-check --segment ...` uses it.
+Steps 5 to 8 (open-mic barge-in, choosing the default by numbers, wake word, conversation modes) are not built.
+Revised the same evening after a read-only audit (14 findings; all fixed, one had already been fixed by the P2-05 work).
+
+| Part | What it does |
+| --- | --- |
+| `SpeakingGate` | Knows when the body is speaking, on the brain's clock: from the moment a line is sent until the body's `playback_finished` for it, or, for a body that sends no playback events, until its estimated playing time (`TTS_EST_S_PER_CHAR` a character plus `TTS_EST_SLACK_S`, counted from the end of the line before). A `playback_started` for a line it was not told about ("I didn't catch that.") also counts, until its finish or `GATE_UNSENT_PLAYBACK_MAX_S` (30 s); at most `GATE_UNSENT_PLAYBACK_KEPT` (8) such lines are held, the oldest giving way. Every span is followed by `ECHO_TAIL_MS` (300 ms) for the room's echo. A cancel at time t ends every span that began at or before t; a line sent after it is left alone. The streamed speech tells the gate of each of its cancels once the body acknowledged the stop (`SentenceSpeech(on_cancel=gate.note_cancel)`), so sentences dropped on the body (they never report) do not hold the gate to their estimates |
+| Half-duplex (the default) | A hands-free utterance whose **speech** overlaps a speaking span (tail included) is dropped before speech to text, counted and logged (`speech.gated`). The speech runs from the first frame the voice-activity model called speech to the end of the last one (`UtteranceEnded.t_speech_start_us`, `t_speech_end_us`), not the padded window with the pre-roll (320 ms) and the end silence (500 ms): with the padding, a reply that began up to about 600 ms after the body stopped was dropped whole. Now speech that begins more than `ECHO_TAIL_MS` after the body's finish is kept, and speech that begins inside the tail is still dropped. A push-to-talk utterance is never dropped |
+| Push-to-talk barge-in | While the button is held the body's speech is cut off: at the press, and again whenever speech begins while it is still held (a line sent, or a `playback_started`: for example the reply to an earlier utterance that was still being prepared, or "I didn't catch that."). Each calls the pipeline's interrupt; only if it returned without an error are the gate's spans ended (a failed one leaves the gate covering the speech, and says so). `speech.barge_in` gives when (`press` or `while held`), the outcome (`stopped` or `failed`) and the time it took. With `--echo` the interrupt is `Body.stop`; with `--reply` it is the agent's `interrupt()` (model stream, sentence queue, its speech) and then `Body.stop`, so speech the agent does not own stops too. When a press takes over a hands-free utterance that the body's own speech had opened, the audio before the press (less the pre-roll) is cut off, so the body's words are not transcribed with the person's |
+| Own-voice guard | The lines the body said are kept in memory for `OWN_VOICE_WINDOW_S` (10 s) after they finished. A hands-free transcript is dropped (`speech.own_voice`) only if it has at least `OWN_VOICE_MIN_WORDS` (7) words **and** at least `OWN_VOICE_MATCH_THRESHOLD` (0.85) of its letters lie in runs of `OWN_VOICE_MIN_RUN_CHARS` (5) or more characters (spaces counted) that also occur, in order, in those lines (`echo_score`: words lower-cased, punctuation and apostrophes dropped, joined by single spaces, compared character by character, so a misheard word costs only its own letters). The window is counted back from when the utterance's speech began, not from when its text arrived (a decode can wait in the queue or be retried), and a line sent after the utterance's speech ended is not compared |
+| Self-trigger count (step 1) | `tts-check --listen` listens to the body's microphone with the hands-free segmenter while the check speaks, and prints how many utterances it emitted: those whose speech overlaps the body's (self-triggered; the gate drops them) and those outside it |
+
+### The own-voice guard's rule, measured
+
+The rule trades missed echoes against dropped replies. A dropped genuine reply is lost silently, while an echo that
+gets past the guard only makes the agent answer itself; and the gate already drops echo while the body speaks, and
+push-to-talk (the default) is never checked. So the rule prefers never dropping a genuine reply. Measured on the
+cases below (`tests/test_echo_audit.py` holds the same table; the audit's examples are included). Old rule: 0.7 of the
+words in runs of two or more words, any length. New rule: as above.
+
+| | Echoes caught | Genuine replies kept |
+| --- | --- | --- |
+| Old rule | 9 of 12 | 14 of 22 |
+| New rule | 11 of 12 | 21 of 22 |
+
+| Kind | The body said | Heard | Words | Old rule | New rule |
+| --- | --- | --- | --- | --- | --- |
+| echo | The weather in Seattle is lovely today, with sunshine all afternoon. | The weather in Seattle is lovely today, with sunshine all afternoon. | 11 | 1.00, dropped | 1.00, dropped |
+| echo | The weather in Seattle is lovely today, with sunshine all afternoon. | weather in Seattle is lovely to day with sunshine | 9 | 0.78, dropped | 1.00, dropped |
+| echo | The weather in Seattle is lovely today, with sunshine all afternoon. | the weather in seattle is lonely to day | 8 | 0.62, kept (wrong) | 0.88, dropped |
+| echo | The quick brown fox jumps over the lazy dog. | quick down fox jump over lazy dog | 7 | 0.29, kept (wrong) | 0.96, dropped |
+| echo | I set a timer for ten minutes, starting now. | set a timer for ten minutes starting now | 8 | 1.00, dropped | 1.00, dropped |
+| echo | Your next meeting is at three o'clock with the design team. | next meeting is at three o clock with the design team | 11 | 0.82, dropped | 1.00, dropped |
+| echo | Did you say turn left at the lights? | did you say turn left at the lights | 8 | 1.00, dropped | 1.00, dropped |
+| echo | I can't see anything in front of the camera right now. | i cant see anything in front of camera right now | 10 | 1.00, dropped | 1.00, dropped |
+| echo | Sure, I will remind you tomorrow morning at eight. | sure will remind you tomorrow morning at eight | 8 | 0.88, dropped | 0.90, dropped |
+| echo | Did you say turn left at the lights? | turn left | 2 | 1.00, dropped | 1.00, kept (wrong) |
+| echo | Your next meeting is at three o'clock with the design team. | your next meeting is at tree o'clock with a design team | 11 | 0.82, dropped | 0.98, dropped |
+| echo | I can't see anything in front of the camera right now. | i can see any thing in front of the camera right now | 12 | 0.58, kept (wrong) | 1.00, dropped |
+| genuine | Did you say turn left at the lights? | turn left | 2 | 1.00, dropped (wrong) | 1.00, kept |
+| genuine | Do you want me to set a timer for ten minutes? | set a timer for ten minutes | 6 | 1.00, dropped (wrong) | 1.00, kept |
+| genuine | Do you mean the red one? | the red one | 3 | 1.00, dropped (wrong) | 1.00, kept |
+| genuine | Say yes please if you agree. | yes please | 2 | 1.00, dropped (wrong) | 1.00, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | Is the weather in London as nice? | 7 | 0.43, kept | 0.46, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | Yes, lovely. Shall we go for a walk this afternoon? | 10 | 0.00, kept | 0.41, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | the weather is fine thanks | 5 | 0.40, kept | 0.50, kept |
+| genuine | Do you want me to set a timer for ten minutes? | yes set a timer for ten minutes please | 8 | 0.75, dropped (wrong) | 0.71, kept |
+| genuine | Did you say turn left at the lights? | no I said turn right at the lights | 8 | 0.38, kept | 0.59, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | what is the weather in seattle like tomorrow | 8 | 0.50, kept | 0.51, kept |
+| genuine | Sure, I will remind you tomorrow morning at eight. | remind me tomorrow morning at eight | 6 | 0.67, kept | 0.93, kept |
+| genuine | Do you want me to set a timer for ten minutes? | ten minutes | 2 | 1.00, dropped (wrong) | 1.00, kept |
+| genuine | Do you want me to set a timer for ten minutes? | yes please set a timer for ten minutes thank you | 10 | 0.60, kept | 0.56, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | will the sunshine in seattle last all afternoon tomorrow | 9 | 0.44, kept | 0.44, kept |
+| genuine | The weather in Seattle is lovely today, with sunshine all afternoon. | is the weather in seattle always lovely in the afternoon | 10 | 0.40, kept | 0.74, kept |
+| genuine | Your next meeting is at three o'clock with the design team. | can you move the design team meeting to three o'clock tomorrow | 11 | 0.27, kept | 0.25, kept |
+| genuine | I can't see anything in front of the camera right now. | what can you see in front of the camera right now | 11 | 0.64, kept | 0.67, kept |
+| genuine | Did you say turn left at the lights? | should I turn left at the lights or go straight | 10 | 0.50, kept | 0.50, kept |
+| genuine | Sure, I will remind you tomorrow morning at eight. | will you remind me tomorrow morning at eight please | 9 | 0.44, kept | 0.65, kept |
+| genuine | Do you want me to set a timer for ten minutes? | do you want to set a timer for ten minutes | 10 | 1.00, dropped (wrong) | 1.00, dropped (wrong) |
+| genuine | Your next meeting is at three o'clock with the design team. | who is in the design team meeting at three | 9 | 0.33, kept | 0.38, kept |
+| genuine | I can't see anything in front of the camera right now. | can you see anything in front of the camera now | 10 | 0.70, dropped (wrong) | 0.76, kept |
+
+The two the new rule gets wrong: a two-word echo ("turn left") is let through (any transcript under seven words is),
+and a person who repeats the agent's whole question back word for word within 10 s ("do you want to set a timer for
+ten minutes") is dropped. On a full memory (64 long lines) one decision takes well under a second
+(`test_the_guard_decision_is_fast_enough_on_a_full_memory`; about 0.13 s measured on a worst case).
+
+Choices made here (not Jeff's; open to change): the guard checks hands-free transcripts only (a push-to-talk press is
+deliberate, and a person may quote the agent); the guard's rule and numbers (above); speech that begins inside the
+300 ms tail is still dropped whole (the tail was kept, as the audit fix asked, since no test showed it must change);
+barge-in while held interrupts the new speech rather than holding it until the release (simpler, and the same path
+as the press); a body that reports no playback and receives a line just after the stop can still play it during the
+hold. With `--echo`, the body repeats the person's words, so saying the same seven or more words again hands-free
+within 10 s is dropped as the body's own voice. The limits are provisional.
+
+    .\.venv\Scripts\python -m brain tts-check --body phone --tries 10 --listen   # nobody speaks: counts self-triggers
+
+**Not run on the phone** (6 Dec 2026): step 1's number, step 2's "zero self-triggered utterances in 2 minutes of TTS"
+and step 3's "agent stops within 200 ms" are owed; they need the phone. The guard's table is text, not speech heard
+by the phone's microphone and decoded: its numbers are a check of the rule, not of the room.
 
 ## Tests
 
 - `tests/test_vad_segmenter.py`: the state machine with a fake voice-activity model (three scripted signals stand in
   for the plan's three recorded files, which may not be recorded yet), push-to-talk, the cap, the hook, gaps, stream
   changes, stalls, replay, events.
+- `tests/test_echo_handling.py`: the gate (with and without playback events, unknown speech, cancel, bounds), the
+  own-voice measure (exact echo, partial echo, genuine replies sharing words), the pipeline's gating and barge-in
+  (also through the real streamed speech on the sim body), and `tts-check --listen` on the sim body.
+- `tests/test_echo_audit.py`: the audit fixes: the gate tests the speech itself (replies just after the tail kept,
+  speech inside it dropped), barge-in while the button is held, the guard's table and rule, its window counted from
+  the speech, bounded unsent spans, the streamed speech's cancel closing the spans, a failed interrupt, a late cancel,
+  a press taking over an echo, the refused Windows port, the named limits.
 - `tests/test_vad_model.py`: the pins, refusals of changed or extra files, the caps, the fetch tool with fakes (no
   network).
 - `tests/test_vad_real_model.py`, opt-in with `--run-real-model`: the real model on SAPI-synthesised sentences:
@@ -121,7 +211,8 @@ With `--echo` (it needs both `--segment` and `--transcribe`) the body speaks "I 
 - Plan step 7 (WAV per utterance): skipped, DEC-023 (above).
 - Continuation after the 30 s cap: not decided.
 - No `config.toml` keys for tuning.
-- Not connected to speech to text or the agent loop (P2-04 wiring, after gate G3).
+- Connected to speech to text and a stand-in agent only in `mic-check` (`--transcribe`, `--echo`, `--reply`); the
+  real agent loop's voice wiring waits for P2-06.
 - The plan's acceptance test (20 spoken sentences with natural pauses, 19 single and complete) and its check with
   real speech on the phone are Jeff's to run at G3. The probability plot of plan step 1 is replaced by the real-model
   test above (numbers, not a plot).

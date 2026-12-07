@@ -775,6 +775,13 @@ Anthropic's cookbook reached 1.48 s to first audio with sentence-by-sentence str
 
 **Goal.** Audio chunks sent by the brain play on the phone speaker with no gaps, and can be cut off instantly.
 
+**Changed 6 Dec 2026 (Jeff: "voice: phone", "build with stand-in", "go P2-05").** The phone's own Android
+TextToSpeech is the voice, so only what P2-05 needs was built, with card P2-05: the immediate stop (step 4, as the
+`stop_audio_out` command for `speak_local` speech), `playback_started` and `playback_finished` events with timestamps
+(step 5), and loudspeaker routing (step 6, already in `AndroidSpeech.kt`, checked). Steps 1 to 3 (the `audio_out` PCM
+format, the AudioTrack player and its jitter buffer) and step 7 are **deferred** until a laptop or cloud voice is
+chosen. See `docs/tts.md`.
+
 **Why it matters.** Goal 3. Streamed TTS and barge-in both depend on it.
 
 **Steps**
@@ -886,6 +893,13 @@ acceptance test asks for a median under 300 ms and 18 of 20 correct, so the spee
 
 **Goal.** Claude's reply starts playing on the phone while Claude is still writing it.
 
+**Changed 6 Dec 2026 (Jeff: "voice: phone", "build with stand-in").** The phone's own voice speaks each sentence
+(`speak_local`); there is no voice vendor, so steps 3, 4 and 8 are dropped and step 1's engine yields sentences for
+the body, not PCM. Built and tested against stand-ins that stream text like the model (no paid call). Built 6 Dec
+2026: `brain/voice/tts.py`, the agent loop's streamed speech, filler and `interrupt()`, `stop_audio_out` and the
+playback events on the phone, `tts-check` and `mic-check --reply` (`docs/tts.md`). Owed: the measurements on the
+phone (`python -m brain tts-check --body phone`), and step 6's "10 replies" check, which needs paid calls.
+
 **Why it matters.** Goal 3. This is where most of the perceived latency is won.
 
 **Steps**
@@ -931,6 +945,12 @@ acceptance test asks for a median under 300 ms and 18 of 20 correct, so the spee
 ### P2-07 Echo handling, barge-in, wake word
 
 **Phase** 2 · **Depends on** P2-06 · **Effort** M · **C** 4 · **I** 3 · **Model** Opus 5.5 (real-time audio state with several failure modes) · **Tag** PARTIAL (logic transfers; echo behaviour must be re-tuned for a robot's speaker and mic)
+
+**Changed 6 Dec 2026 (Jeff's go, 6 Dec, to build the parts that do not need P2-06).** Steps 1 to 4 are built early,
+ahead of P2-06, in `brain/voice/duplex.py` (docs/vad.md "Echo handling"): the half-duplex gate as the default
+(hands-free utterances overlapping the body's speech, plus a 300 ms echo tail, are dropped and counted), push-to-talk
+barge-in in the voice pipeline, the own-voice guard (last 10 s, a word-run similarity with a named threshold) and step
+1's measurement as `tts-check --listen`. None was run on the phone; their checks are owed. Steps 5 to 8 wait for P2-06.
 
 **Goal.** Hands-free conversation in which the agent does not hear itself and can be interrupted.
 

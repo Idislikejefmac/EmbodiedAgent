@@ -49,6 +49,14 @@ The real-vendor test (one tiny Haiku call, its own $0.02 cap) runs only on reque
       -> reply text made speakable (markup removed, cut at a sentence within the speak tool's limit)
       -> said through the `speak` tool (the same registry path as a model's own call) -> turn.end
 
+**Streamed speech (card P2-05, [`tts.md`](tts.md)).** With a speech engine (`Agent(speech=...)`; `chat` always uses
+one) the last two steps change: the reply is spoken a sentence at a time **while it streams**, each sentence through
+the same `speak` tool. Before a tool runs, the text so far is spoken as it stands; a tool slower than
+TTS_FILLER_AFTER_S gets one "One moment." per turn. `Agent.interrupt()` stops the model stream, the sentence queue and
+the body's speech in one call; the turn ends `cancelled` (nothing kept, nothing more said). A failed call that was
+already partly spoken is not retried. On any other failure, what was already streamed is finished, then the fixed
+line below is said.
+
 `run_turn` never raises (cancellation aside). Anything that does not end in a reply ends the turn with a fixed,
 speakable line and an outcome code in `turn.end`; the failed turn leaves nothing in the conversation:
 
@@ -62,6 +70,7 @@ speakable line and an outcome code in `turn.end`; the failed turn leaves nothing
 | `truncated` | the stream ended early, or tool calls with stop reason `max_tokens` | "Sorry, my answer got cut off..." |
 | `malformed` | the gate refused the reply (bad ids, indexes, usage; unknown stop reason) | "Sorry, something went wrong with my thinking..." |
 | `model_error` | HTTP errors (429, 5xx, 529, 401...), connection, egress refusal, a client bug | "Sorry, I can't think right now..." |
+| `cancelled` | `Agent.interrupt()` while the turn was still being written (barge-in) | nothing |
 
 Retryable failures (rate limit, overload, server error, connection, truncated or stalled stream) get
 MODEL_RETRIES_MAX more attempt after MODEL_RETRY_BACKOFF_S (or the server's retry-after, bounded), each attempt

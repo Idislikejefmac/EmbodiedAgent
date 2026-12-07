@@ -2,7 +2,7 @@ package com.jmd.embodied.body
 
 /**
  * Named limits of the body app. New limits go here; older ones still live beside the code that uses them
- * (BrainLink, SendQueue, Speech, BinaryFrame) until they are moved (hardening batch 3).
+ * (BrainLink, SendQueue, BinaryFrame) until they are moved (hardening batch 3).
  */
 object Limits {
     /** Microphone format on the wire (protocol/v0.md section 4.7): 16 kHz mono signed 16-bit. */
@@ -21,4 +21,15 @@ object Limits {
     const val AUDIO_IN_STREAM_ID_SEED_RANGE = 1_000_000_000
     /** The recorder's own buffer, in chunks: room for a short stall of the capture thread. */
     const val AUDIO_IN_RECORD_BUFFER_CHUNKS = 8
+
+    /** Speech requests held at once, playing plus waiting (protocol/v0.md 4.9); a full queue answers `busy`.
+     * The brain keeps its own queue far shorter (brain/limits.py TTS_BODY_QUEUE_MAX). */
+    const val SPEECH_MAX_QUEUED = 8
+    /** The request at the head of the queue must start playing within this, or it is cut off (`busy`). */
+    const val SPEECH_START_TIMEOUT_MS = 4_000L
+    /** One request may play for this long, plus [SPEECH_PER_CHAR_MS] a character, at most [SPEECH_MAX_MS];
+     * longer and it is cut off as stuck (`playback_finished` outcome `cut_off`). */
+    const val SPEECH_BASE_MS = 15_000L
+    const val SPEECH_PER_CHAR_MS = 100L
+    const val SPEECH_MAX_MS = 120_000L
 }

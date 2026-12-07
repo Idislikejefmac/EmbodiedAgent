@@ -5,6 +5,10 @@ package com.jmd.embodied.body
  * the `speak_local` payload gate (protocol/v0.md 4.9), the bounded speech queue with its timeouts, the poke rate
  * limit and the capability decision for `hello`. The Android side (TextToSpeech, audio focus, threads) is
  * AndroidSpeech.kt.
+ *
+ * Card P2-05 adds the `stop_audio_out` command ([SpeechController.stopAll]: the playing request is cut off and the
+ * waiting ones dropped) and the playback reports ([SpeechController.onPlayback]) that the link sends to the brain as
+ * `playback_started` and `playback_finished` events, so the brain can measure first audio, gaps and cancel time.
  */
 
 /** A validated `speak_local` request. The only way to get one is [parse]. */
@@ -70,32 +74,57 @@ interface SpeechReply {
  * Owns the queue and the engine for one speech session. Single-threaded by contract: the Android wrapper calls
  * every method from one thread (the main thread), so there are no locks and the tests need none.
  *
- * Bounds: at most [MAX_QUEUED] requests (playing plus waiting); a head request must start within
- * [START_TIMEOUT_MS] and finish within [speechLimitMs]; a refused or timed-out request is dropped, never retried.
+ * Bounds: at most [Limits.SPEECH_MAX_QUEUED] requests (playing plus waiting); a head request must start within
+ * [Limits.SPEECH_START_TIMEOUT_MS] and finish within [speechLimitMs]; a refused or timed-out request is dropped,
+ * never retried.
  * The engine is given one utterance at a time, so a request that never starts cannot hold the ones behind it.
  *
- * Answers (protocol section 9): `ack` when speech has started, or at once when the request waits behind speech
- * that is already playing (the brain waits only 5 s for an ack, and the bounded queue guarantees the text is
- * spoken or logged as dropped); `busy` for a full queue, an interrupted wait or a start timeout; `internal`
+ * Answers (protocol section 9): `ack` when speech has started, or at once when the request waits behind another
+ * request, playing or about to start (the brain waits only 5 s for an ack, while the request ahead may take up to
+ * [Limits.SPEECH_START_TIMEOUT_MS] just to start; the bounded queue guarantees the text is spoken or logged as
+ * dropped); `busy` for a full queue, an interrupted wait or a start timeout; `internal`
  * when the engine failed or is unusable; `not_implemented` when no speech session exists.
  */
-class SpeechController(private val log: (String) -> Unit, private val maxQueued: Int = MAX_QUEUED) {
+class SpeechController(private val log: (String) -> Unit, private val maxQueued: Int = Limits.SPEECH_MAX_QUEUED) {
     enum class Status { IDLE, INITIALISING, READY, UNAVAILABLE }
 
     companion object {
-        const val MAX_QUEUED = 8
-        const val START_TIMEOUT_MS = 4_000L
-        private const val SPEECH_BASE_MS = 15_000L
-        private const val SPEECH_PER_CHAR_MS = 100L
-        private const val SPEECH_MAX_MS = 120_000L
+        /** How long one utterance may play before it is cut off as stuck (limits in [Limits]). */
+        fun speechLimitMs(chars: Int): Long =
+            minOf(Limits.SPEECH_MAX_MS, Limits.SPEECH_BASE_MS + Limits.SPEECH_PER_CHAR_MS * chars)
 
-        /** How long one utterance may play before it is cut off as stuck. */
-        fun speechLimitMs(chars: Int): Long = minOf(SPEECH_MAX_MS, SPEECH_BASE_MS + SPEECH_PER_CHAR_MS * chars)
+        /**
+         * Whether the speech queue is stopped when the link goes down: yes when the connection that ends had
+         * reached READY and offered speech, since everything in the queue then came from that brain, which can no
+         * longer time or cancel it (the debug speak test, used with no brain, is not touched by a failed attempt).
+         */
+        fun stopOnLinkDown(wasReady: Boolean, offeredSpeech: Boolean): Boolean = wasReady && offeredSpeech
+
+        /** Why [tick] cut a request off: it never started, or it started and ran past [limitMs]. */
+        fun cutOffMessage(stuckPlaying: Boolean, limitMs: Long): String =
+            if (stuckPlaying) "speech ran longer than ${limitMs / 1000} s and was cut off"
+            else "speech did not start in ${Limits.SPEECH_START_TIMEOUT_MS / 1000} s"
 
         /** The capabilities for `hello`: speak_local only when the engine is usable (protocol 4.1). */
         fun helloCapabilities(base: List<String>, speechUsable: Boolean): List<String> =
             if (speechUsable) base + "speak_local" else base
+
+        /** The commands for `hello`: stop_audio_out (P2-05) only when the engine is usable. */
+        fun helloCommands(base: List<String>, speechUsable: Boolean): List<String> =
+            if (speechUsable) base + "stop_audio_out" else base
+
+        /** `playback_finished` outcomes. */
+        const val DONE = "done"
+        const val STOPPED = "stopped"
+        const val ERROR = "error"
+        const val CUT_OFF = "cut_off"
     }
+
+    /**
+     * Told when a request starts playing ([started] true, [outcome] "") and when one that started ends ([started]
+     * false; [outcome] one of [DONE], [STOPPED], [ERROR], [CUT_OFF]). Called on the speech thread; must only post.
+     */
+    var onPlayback: ((utteranceId: String, started: Boolean, outcome: String) -> Unit)? = null
 
     private class Item(val request: SpeakRequest, val reply: SpeechReply) {
         var engineId = ""
@@ -128,6 +157,19 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
     private val waiting = ArrayDeque<Item>()
     private var counter = 0
     private var active = false
+
+    private fun playback(item: Item, started: Boolean, outcome: String = "") {
+        try {
+            onPlayback?.invoke(item.request.utteranceId, started, outcome)
+        } catch (e: RuntimeException) {
+            log("playback report failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** A request that had started playing ends now with [outcome]; one that never started reports nothing. */
+    private fun ended(item: Item, outcome: String) {
+        if (item.started) playback(item, false, outcome)
+    }
 
     /** True when speech is playing or waiting. */
     val busy: Boolean get() = current != null || waiting.isNotEmpty()
@@ -176,13 +218,16 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
             cur?.refuse("busy", "interrupted")
             waiting.forEach { it.refuse("busy", "interrupted") }
             waiting.clear()
-            if (cur != null) eng.stop()
+            if (cur != null) {
+                eng.stop()
+                ended(cur, STOPPED)
+            }
         } else if (queued >= maxQueued) {
             log("speech queue full ($maxQueued): refused ${request.utteranceId}")
             reply.refuse("busy", "speech queue is full")
             return
         }
-        if (current != null) item.ack()  // waits behind speech that is playing: accepted (see class comment)
+        if (current != null) item.ack()  // waits behind another request, started or not: accepted (see class comment)
         waiting.addLast(item)
         pump(nowMs)
     }
@@ -223,10 +268,12 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
     fun onStart(engineId: String, nowMs: Long) {
         val cur = current ?: return
         if (cur.engineId != engineId) return
+        if (cur.started) return
         cur.started = true
         cur.startedMs = nowMs
         log("speech started ${cur.request.utteranceId} (${cur.request.text.length} chars)")
         cur.ack()
+        playback(cur, true)
     }
 
     fun onDone(engineId: String, nowMs: Long) {
@@ -235,6 +282,8 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
         log("speech finished ${cur.request.utteranceId}")
         cur.ack()  // an engine that never reported a start still spoke it
         current = null
+        if (!cur.started) playback(cur, true)  // so every finished report has its start
+        playback(cur, false, DONE)
         pump(nowMs)
     }
 
@@ -244,24 +293,51 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
         log("speech error ${cur.request.utteranceId} (engine code $errorCode)")
         cur.refuse("internal", "the speech engine failed (code $errorCode)")
         current = null
+        ended(cur, ERROR)
         pump(nowMs)
     }
 
     /** Call about twice a second while [busy]: times out speech that did not start or never ends. */
     fun tick(nowMs: Long) {
         val cur = current ?: return
-        val stuckBeforeStart = !cur.started && nowMs - cur.submittedMs > START_TIMEOUT_MS
-        val stuckPlaying = cur.started && nowMs - cur.startedMs > speechLimitMs(cur.request.text.length)
+        val stuckBeforeStart = !cur.started && nowMs - cur.submittedMs > Limits.SPEECH_START_TIMEOUT_MS
+        val limitMs = speechLimitMs(cur.request.text.length)
+        val stuckPlaying = cur.started && nowMs - cur.startedMs > limitMs
         if (!stuckBeforeStart && !stuckPlaying) return
         log("speech ${if (stuckPlaying) "ran too long" else "did not start"}: cut off ${cur.request.utteranceId}")
         current = null
-        cur.refuse("busy", "speech did not start in ${START_TIMEOUT_MS / 1000} s")
+        cur.refuse("busy", cutOffMessage(stuckPlaying, limitMs))
         try {
             engine?.stop()
         } catch (e: RuntimeException) {
             log("speech stop failed: ${e.javaClass.simpleName}")
         }
+        ended(cur, CUT_OFF)
         pump(nowMs)
+    }
+
+    /**
+     * `stop_audio_out` (P2-05): cut off the playing request and drop every waiting one, at once. The engine is told
+     * to stop before anything else happens. Returns how many requests were stopped or dropped.
+     */
+    fun stopAll(): Int {
+        val cur = current
+        current = null
+        val n = (if (cur != null) 1 else 0) + waiting.size
+        if (cur != null) {
+            try {
+                engine?.stop()
+            } catch (e: RuntimeException) {
+                log("speech stop failed: ${e.javaClass.simpleName}")
+            }
+        }
+        cur?.refuse("busy", "stopped by the brain")
+        waiting.forEach { it.refuse("busy", "stopped by the brain") }
+        waiting.clear()
+        if (cur != null) ended(cur, STOPPED)
+        setActive(false)
+        if (n > 0) log("speech stopped by the brain ($n request(s))")
+        return n
     }
 
     /** Stop everything and release the engine. Safe to call at any time, any number of times. */
@@ -269,6 +345,7 @@ class SpeechController(private val log: (String) -> Unit, private val maxQueued:
         val cur = current
         current = null
         cur?.refuse("busy", "speech stopped")
+        if (cur != null) ended(cur, STOPPED)
         waiting.forEach { it.refuse("busy", "speech stopped") }
         waiting.clear()
         setActive(false)

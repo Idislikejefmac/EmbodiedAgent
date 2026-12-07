@@ -1,6 +1,6 @@
 # Where the project stands
 
-The current state. [`../CLAUDE.md`](../CLAUDE.md) is the entry point and loads this file. Last updated 6 Dec 2026.
+The current state. [`../CLAUDE.md`](../CLAUDE.md) is the entry point and loads this file. Last updated 7 Dec 2026.
 Update it whenever a session ends with the state changed.
 
 ## Now
@@ -12,8 +12,8 @@ Update it whenever a session ends with the state changed.
   for an encrypted store, DEC-023) and on-screen pairing (deferred by Jeff; only debug builds have a microphone). The
   README and the body documents were updated on 6 Dec. Next: P2-03 (segmenter), then the P2-04 wiring; gate G3 after P2-03. The real-model G1
   checklist is still owed ([`gates/G1.md`](gates/G1.md)). State of this work: [`lanes/EmbodiedAgent.md`](lanes/EmbodiedAgent.md).
-- **The 24 Nov work below is committed and pushed** to `main` (the commit after `0520566`). Commit and push only when
-  Jeff asks.
+- **Everything below, up to the 6 Dec evening work, is committed and pushed** to `main` (7 Dec, on Jeff's "commit").
+  The "(uncommitted)" marks below are from before that commit. Commit and push only when Jeff asks.
 - **The full chaos run passed on `7fbd7ca`** (25 Nov: seeds 1 to 5, 23,615 of 23,615 pass, all invariants held, about
   11 minutes), recorded in `gates/G1.md`. It stays valid while only documents change. Run
   `python -m brain chaos --full` when Jeff asks, with no Android build running (low memory stopped an earlier run).
@@ -48,11 +48,38 @@ Update it whenever a session ends with the state changed.
   for Jeff live in [`questions.html`](questions.html). One order-dependent failure was seen once:
   `tests/test_lint.py::test_e1b_every_gate_has_its_edge_tests_or_is_in_the_baseline` failed after the chaos tests
   in a batch run and passed when rerun; cause not investigated.
+- **6 Dec, evening (uncommitted): P2-05 (text to speech) is built** with Jeff's "voice: phone" (Android's own voice,
+  no vendor) and "build with stand-in" (no paid call), and the reduced P2-01 (stop, playback events, loudspeaker; the
+  PCM player is deferred). Replies are spoken a sentence at a time while they stream; pressing the button while it
+  talks stops the stream, the queue and the phone together ([`tts.md`](tts.md)). Simulator: first audio 46 ms, gaps
+  48 ms, 10 of 10 cancels silent. **A read-only audit's 16 findings (5 medium, 11 low) are all fixed** (6 Dec, about
+  19:30, `tests/test_tts_audit.py`): among them, first audio and cancel timing were lost on the real agent path over
+  the link, a model call could follow an interrupt, a long reply could end `timeout` with an apology; the phone now
+  stops its speech when the link drops. After the fixes: full pytest 3,048 passed, 0 failed; mypy clean; quick chaos
+  passed; Android tests, both lints and the debug build passed. **The new phone build is NOT installed**
+  (`body-android\app\build\outputs\apk\debug\app-debug.apk`, rebuilt about 19:00 with the fixes). **The P2-05 phone
+  try was NOT run:** Jeff, about 17:15, "I don't have time to check on the phone, can you
+  presume success and continue on to the next set of logic". It is owed, not passed (`mic-check ... --reply`,
+  `tts-check --body phone --tries 10`), as is the paid "10 real replies" check.
+- **6 Dec, evening, after P2-05 (uncommitted): P2-07 steps 1 to 4 built early** with Jeff's go (they do not need
+  P2-06): the half-duplex gate as the default, push-to-talk barge-in in the voice pipeline, the own-voice guard (last
+  10 s) and `tts-check --listen` to count self-triggers (`brain/voice/duplex.py`, [`vad.md`](vad.md) "Echo
+  handling"). None was run on the phone; their checks are owed. Also fixed: a command started while another brain
+  holds the port now prints one line and exits 2 (was the crash barrier); the brain now notices the body ending
+  capture by itself (`mic_state` "ended": streams end, open utterance closed, `body.mic_ended`, mic-check says so).
+  The adb-pairing refusal needs Jeff's decision (question 2 in [`questions.html`](questions.html)). **A read-only
+  audit's 14 findings (1 high, 4 medium, 9 low) are fixed** (6 Dec, late evening; one was already fixed by the P2-05
+  work; `tests/test_echo_audit.py`): a listener reopening at once after the body ended capture now gets the microphone
+  back (was silent until reconnect); the gate tests the speech itself, so a reply that begins just after the 300 ms
+  tail is kept; speech that begins while the button is held is cut off too; the own-voice guard's new rule (7 words or
+  more and 0.85 of letters shared) never drops short replies, with its measured table in [`vad.md`](vad.md); Windows'
+  refused port has its own message. No Kotlin changed. Checks after the last code change: full pytest 3,120 passed, 7 skipped, 29 deselected, 2 expected failures, 0 failed; mypy clean (93 files); quick chaos PASS (41.6 s, over its 30 s budget as before). Android not rebuilt (no Kotlin change). Full chaos not run.
 
 ## Next, in order
 
-1. Voice, after G3 GO: P2-04's acceptance test is done and accepted by Jeff; the "Syd" check is owed. Next card: P2-05
-   (text to speech with sentence streaming). G4 needs P2-06, which also depends on P1-03 (blocked behind P1). Jeff, 6 Dec, wants to press,
+1. Voice: P2-05 and P2-07 steps 1 to 4 built; their phone checks are owed (install the new build first; Jeff deferred
+   the try on 6 Dec). The P2-04 "Syd" check is owed. P2-07 steps 5 to 8 wait for P2-06.
+   G4 needs P2-06, which also depends on P1-03 (blocked behind P1). Jeff, 6 Dec, wants to press,
    speak, release and hear Claude answer: the echo does this for free now; the real answer needs paid calls
    ("later"). P2-02's owed items stay (above).
    Owed by Jeff: the G1 hands-on test with the real model (`gates/G1.md`). It needs decisions on paid calls
@@ -77,7 +104,9 @@ Update it whenever a session ends with the state changed.
 | Profiles | Built | [`profiles.md`](profiles.md) |
 | P2-02 microphone over the link | Built 6 Dec; owed items in "Now" | [`../protocol/v0.md`](../protocol/v0.md) section 4.7 |
 | P2-03 segmenter (Silero VAD on onnxruntime, push-to-talk and hands-free) | Built 6 Dec; G3 GO 6 Dec | [`vad.md`](vad.md), [`gates/G3.md`](gates/G3.md) |
+| P2-05 text to speech, sentence streaming, cancel (with P2-01's stop and playback events) | Built 6 Dec on the simulator; phone try owed | [`tts.md`](tts.md) |
 | P2-04 speech to text (local half) | Built ahead of order | [`stt.md`](stt.md) |
+| P2-07 echo handling, steps 1 to 4 (half-duplex gate, push-to-talk barge-in, own-voice guard, `tts-check --listen`) | Built 6 Dec ahead of P2-06 (Jeff's go), simulator only; phone checks owed | [`vad.md`](vad.md) |
 
 ## 24 Nov 2026 session
 
@@ -107,8 +136,7 @@ mypy ran after the last code change.
 | Phone and Python disagree (H-02) | 61 listed corpus cases in `HostileCorpusTest.kt`: org.json accepts malformed JSON (16), duplicate keys (4), payloads not checked against the schema (39), two stricter cases. Plus one token-trimming case |
 | Android checks (H-14) | No detekt; no release-absence or manifest checklist (`tools/android_checklist.py` does not exist) |
 | Lockfile (H-03) | An install from it has never been completed (a trial was stopped for downloading too slowly). Hashes came from this laptop's configured package feed. `pip-audit` waits on DEC-101; no `docs/licences.md` |
-| Microphone (P2-02) | On-screen pairing not built (deferred by Jeff, 6 Dec). No encrypted recording store, so nothing is saved (DEC-023). The phone's `mic_blocked` event now comes from Android's own word that it is silencing the recorder (6 Dec; before, it counted zero samples and fired in a quiet room); unit tested, never seen firing on the phone, and the brain does nothing with it yet. The brain does not yet refuse `start_audio_in` for an adb-paired token (docs/testing/20, T-P2-02-011, 019) |
-| Port in use (found 6 Dec, not fixed) | Starting `mic-check` while another brain holds port 8765 ends in the crash barrier ("unexpected OSError reached main()", file in `data/crash/`) instead of a plain message |
+| Microphone (P2-02) | On-screen pairing not built (deferred by Jeff, 6 Dec). No encrypted recording store, so nothing is saved (DEC-023). The phone's `mic_blocked` event now comes from Android's own word that it is silencing the recorder (6 Dec; before, it counted zero samples and fired in a quiet room); unit tested, never seen firing on the phone, and the brain does nothing with it yet. Refusing `start_audio_in` for an adb-paired token (docs/testing/20, T-P2-02-011, 019) needs Jeff's decision: the brain cannot tell how a token was paired, and adb is the only pairing today (question 2 in `questions.html`) |
 | Other hardening | H-15 (phone token in the Keystore), not done before P2-02; H-17 on DEC-040; H-35 before P4-08. List and older status: docs/testing/50 section 4.A |
 | Traceability | `tools/trace.py check` fails with 18 or 19 problems: risks without tests, and 9 mismatches between trace markers and docstrings in the P0-07 tests. Commit `0520566` shows the same 18. Run `tools/trace.py collect` first: `check` reuses `data/trace/collected.json` even when it is stale. The count varies because the owner of R-SYS-16 is a tie broken by hash order |
 | Quick chaos is slow | About 42 s against its 30 s budget on 24 Nov; cause not investigated |

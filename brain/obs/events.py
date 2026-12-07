@@ -80,6 +80,8 @@ _ALL = [
     _t("body.frame", "body", "INFO", "a camera still arrived (id, encoding, size; never the pixels)"),
     _t("body.audio", "body", "INFO", "microphone audio is flowing (stream, chunk seq; every 25th chunk)"),
     _t("body.stream", "body", "INFO", "a body stream opened or closed (kind)"),
+    _t("body.mic_ended", "body", "WARNING", "the body ended microphone capture by itself (its recorder stopped); the "
+       "open microphone streams were ended (stream id, how many)", card="P2-02"),
     _t("body.speak", "body", "INFO", "the body was asked to speak (utterance id, character count; never the text)"),
     _t("body.stop", "body", "INFO", "the body was asked to stop (motion, audio)"),
     _t("body.navigate", "body", "INFO", "a navigation goal was started, reached or cancelled"),
@@ -160,6 +162,25 @@ _ALL = [
        card="P2-03"),
     _t("speech.tts", "speech", "INFO", "speech was synthesized (vendor, ms, character count)", status="reserved",
        card="P2-01"),
+    _t("speech.sentence", "speech", "INFO", "a sentence of a streamed reply went to the body, or could not (reply id, "
+       "utterance id, index, character count, ms from the reply's start, queue wait and ack ms; never the words)",
+       card="P2-05"),
+    _t("speech.playback", "speech", "INFO", "the body started or finished playing a sentence (utterance id, state, "
+       "outcome; ms from send to start, gap after the one before, first audio, silence after a cancel)", card="P2-05"),
+    _t("speech.reply_end", "speech", "INFO", "a streamed reply's speech ended: sentences, first audio ms, longest gap, "
+       "cancelled, silence ms, whether every measured number met the card's targets", card="P2-05"),
+    _t("speech.reply_cancelled", "speech", "INFO", "a streamed reply was cancelled: waiting sentences dropped, ms "
+       "until the body acknowledged the stop", card="P2-05"),
+    _t("speech.filler", "speech", "INFO", "a tool ran long during a streamed reply, so a filler line was said",
+       card="P2-05"),
+    _t("speech.gated", "speech", "INFO", "a hands-free utterance overlapped the body's own speech (or its echo tail) "
+       "and was dropped before speech to text, or counted by tts-check --listen (utterance id, times, held ms)",
+       card="P2-07"),
+    _t("speech.own_voice", "speech", "INFO", "a hands-free transcript matched what the body said within the own-voice "
+       "window (OWN_VOICE_WINDOW_S) and was dropped (utterance id, score, word count; never the words)", card="P2-07"),
+    _t("speech.barge_in", "speech", "INFO", "the body's speech met the held push-to-talk button (at the press, or "
+       "speech that began while it was held); the interrupt was called (when, outcome: stopped or failed, ms it "
+       "took)", card="P2-07"),
     _t("identity.decision", "identity", "INFO", "a recognition decision (band, evidence kinds; never a template)",
        status="reserved", card="P3-10"),
 ]
@@ -231,6 +252,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "cli_command.brain.demo-trace": ("demo.step", "turn.start", "turn.end"),
     "cli_command.brain.stt-check": ("speech.stt",),
     "cli_command.brain.mic-check": ("body.stream", "body.audio"),
+    "cli_command.brain.tts-check": ("speech.sentence", "speech.playback", "speech.reply_end"),
     "cli_command.brain.chat": ("turn.start", "turn.end", "model.call_start", "model.call_end", "cost.update"),
     "message.speak_local": ("body.speak", "body.request"),
 }

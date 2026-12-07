@@ -91,6 +91,13 @@ class SpeechTest {
     // ---- capability decision ----
 
     @Test
+    fun stopAudioOutOfferedOnlyWhenUsable() {
+        val base = listOf("get_status")
+        assertEquals(listOf("get_status"), SpeechController.helloCommands(base, false))
+        assertEquals(listOf("get_status", "stop_audio_out"), SpeechController.helloCommands(base, true))
+    }
+
+    @Test
     fun speakLocalOfferedOnlyWhenUsable() {
         val base = listOf("event", "echo")
         assertEquals(listOf("event", "echo"), SpeechController.helloCapabilities(base, false))
@@ -138,7 +145,7 @@ class SpeechTest {
     private fun req(id: String, text: String = "hi", interrupt: Boolean = false) =
         (SpeakRequest.parse(id, text, interrupt) as SpeakRequest.Parsed.Ok).request
 
-    private fun ready(engine: FakeEngine = FakeEngine(), max: Int = SpeechController.MAX_QUEUED): Pair<SpeechController, FakeEngine> {
+    private fun ready(engine: FakeEngine = FakeEngine(), max: Int = Limits.SPEECH_MAX_QUEUED): Pair<SpeechController, FakeEngine> {
         val c = SpeechController({}, max)
         c.beginInit()
         c.initFinished(engine, "")
@@ -254,7 +261,144 @@ class SpeechTest {
     fun floodNeverGrowsPastTheNamedBound() {
         val (c, _) = ready()
         repeat(10_000) { c.submit(req("u-1"), Reply(), it.toLong()) }
-        assertEquals(SpeechController.MAX_QUEUED, c.queued)
+        assertEquals(Limits.SPEECH_MAX_QUEUED, c.queued)
+    }
+
+    // ---- playback reports and stop_audio_out (P2-05) ----
+
+    private fun reports(c: SpeechController): MutableList<String> {
+        val got = mutableListOf<String>()
+        c.onPlayback = { id, started, outcome -> got += if (started) "$id started" else "$id $outcome" }
+        return got
+    }
+
+    @Test
+    fun playbackIsReportedAtStartAndEndOfEachRequestInOrder() {
+        val (c, e) = ready()
+        val got = reports(c)
+        c.submit(req("u-1", "one"), Reply(), 0)
+        c.submit(req("u-2", "two"), Reply(), 1)
+        assertTrue(got.isEmpty())  // nothing has started playing yet
+        c.onStart(e.spoken[0].first, 5)
+        c.onStart(e.spoken[0].first, 6)  // a repeated start is reported once
+        c.onDone(e.spoken[0].first, 9)
+        c.onStart(e.spoken[1].first, 10)
+        c.onDone(e.spoken[1].first, 20)
+        assertEquals(listOf("u-1 started", "u-1 done", "u-2 started", "u-2 done"), got)
+    }
+
+    @Test
+    fun anEngineThatNeverReportsAStartStillReportsBoth() {
+        val (c, e) = ready()
+        val got = reports(c)
+        c.submit(req("u-1"), Reply(), 0)
+        c.onDone(e.spoken[0].first, 9)
+        assertEquals(listOf("u-1 started", "u-1 done"), got)
+    }
+
+    @Test
+    fun stopAllCutsOffThePlayingOneDropsTheRestAndReportsStopped() {
+        val (c, e) = ready()
+        val got = reports(c)
+        val a = Reply(); val b = Reply(); val w = Reply()
+        c.submit(req("u-1", "one"), a, 0)
+        c.onStart(e.spoken[0].first, 1)
+        c.submit(req("u-2", "two"), b, 2)
+        c.submit(req("u-3", "three"), w, 3)
+        assertEquals(3, c.stopAll())
+        assertEquals(1, e.stops)
+        assertFalse(c.busy)
+        assertEquals(listOf(true, false), e.focus)  // audio focus is given back
+        assertEquals(listOf("u-1 started", "u-1 stopped"), got)  // the never-started ones report nothing
+        assertTrue(a.refusals.isEmpty() && b.refusals.isEmpty())  // all were acked already: only logged
+        c.onError(e.spoken[0].first, -1, 4)  // the engine's own stop callback afterwards is ignored
+        assertEquals(listOf("u-1 started", "u-1 stopped"), got)
+        assertEquals(1, e.spoken.size)  // nothing else was given to the engine
+        assertEquals(0, c.stopAll())  // nothing to stop: harmless
+        assertEquals(1, e.stops)
+    }
+
+    @Test
+    fun speechIsStoppedWhenAReadyLinkThatOfferedItGoesDown() {
+        // P2-05 audit item 11: BrainLink.teardown stops the queue through this decision and stopAll.
+        assertTrue(SpeechController.stopOnLinkDown(wasReady = true, offeredSpeech = true))
+        assertFalse(SpeechController.stopOnLinkDown(wasReady = false, offeredSpeech = true))  // a failed attempt
+        assertFalse(SpeechController.stopOnLinkDown(wasReady = true, offeredSpeech = false))
+        val (c, e) = ready()
+        val got = reports(c)
+        c.submit(req("u-1"), Reply(), 0)
+        c.onStart(e.spoken[0].first, 1)
+        c.submit(req("u-2"), Reply(), 2)
+        if (SpeechController.stopOnLinkDown(wasReady = true, offeredSpeech = true)) c.stopAll()
+        assertFalse(c.busy)
+        assertEquals(1, e.stops)
+        assertEquals(listOf("u-1 started", "u-1 stopped"), got)
+    }
+
+    @Test
+    fun aRequestBehindOneThatHasNotStartedIsAckedAtOnce() {
+        // protocol/v0.md 4.9: acked when it waits behind another request, playing or about to start, since the one
+        // ahead may take up to SPEECH_START_TIMEOUT_MS just to start and the brain waits only 5 s for an ack.
+        val (c, e) = ready()
+        val a = Reply(); val b = Reply()
+        c.submit(req("u-1"), a, 0)
+        c.submit(req("u-2"), b, 1)
+        assertEquals(0, a.acks)  // not started yet
+        assertEquals(1, b.acks)
+        assertEquals(1, e.spoken.size)
+        assertTrue(Limits.SPEECH_START_TIMEOUT_MS < 5_000L)
+    }
+
+    @Test
+    fun theCutOffMessageSaysWhichLimitWasHit() {
+        assertEquals("speech did not start in 4 s", SpeechController.cutOffMessage(false, 99_000L))
+        assertEquals("speech ran longer than 15 s and was cut off",
+            SpeechController.cutOffMessage(true, SpeechController.speechLimitMs(0)))
+        assertEquals(Limits.SPEECH_MAX_MS, SpeechController.speechLimitMs(1_000_000))
+    }
+
+    @Test
+    fun stopAllBeforeTheStartRefusesTheWaitingRequest() {
+        val (c, e) = ready()
+        val got = reports(c)
+        val a = Reply()
+        c.submit(req("u-1"), a, 0)
+        assertEquals(1, c.stopAll())
+        assertEquals(listOf("busy"), a.refusals)
+        assertTrue(got.isEmpty())
+        c.onStart(e.spoken[0].first, 5)  // a late start from the engine changes nothing
+        assertTrue(got.isEmpty())
+    }
+
+    @Test
+    fun interruptErrorCutOffAndCloseReportTheirOutcome() {
+        val (c, e) = ready()
+        val got = reports(c)
+        c.submit(req("u-1"), Reply(), 0)
+        c.onStart(e.spoken[0].first, 1)
+        c.submit(req("u-2", interrupt = true), Reply(), 2)
+        c.onStart(e.spoken[1].first, 3)
+        c.onError(e.spoken[1].first, 5, 4)
+        c.submit(req("u-3"), Reply(), 5)
+        c.onStart(e.spoken[2].first, 6)
+        c.tick(6 + SpeechController.speechLimitMs(2) + 1)
+        c.submit(req("u-4"), Reply(), 7)
+        c.onStart(e.spoken[3].first, 8)
+        c.close()
+        assertEquals(listOf("u-1 started", "u-1 stopped", "u-2 started", "u-2 error", "u-3 started", "u-3 cut_off",
+            "u-4 started", "u-4 stopped"), got)
+    }
+
+    @Test
+    fun aThrowingPlaybackListenerNeverEscapes() {
+        val (c, e) = ready()
+        c.onPlayback = { _, _, _ -> throw IllegalStateException("boom") }
+        val a = Reply()
+        c.submit(req("u-1"), a, 0)
+        c.onStart(e.spoken[0].first, 1)
+        c.onDone(e.spoken[0].first, 2)
+        assertEquals(1, a.acks)
+        assertFalse(c.busy)
     }
 
     @Test
@@ -281,10 +425,10 @@ class SpeechTest {
         val (c, e) = ready()
         val a = Reply(); val b = Reply()
         c.submit(req("u-1"), a, 0)
-        c.tick(SpeechController.START_TIMEOUT_MS)
+        c.tick(Limits.SPEECH_START_TIMEOUT_MS)
         assertTrue(a.refusals.isEmpty())  // not over the limit yet
         c.submit(req("u-2"), b, 10)
-        c.tick(SpeechController.START_TIMEOUT_MS + 1)
+        c.tick(Limits.SPEECH_START_TIMEOUT_MS + 1)
         assertEquals(listOf("busy"), a.refusals.take(1))
         assertEquals(1, e.stops)
         assertEquals(2, e.spoken.size)  // the second one was handed to the engine

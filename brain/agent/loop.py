@@ -24,12 +24,23 @@ for a turn the caller marks `careful` (an explicit "look carefully" request). Th
 
 **Caching**: the system prompt, the tool definitions and the memory block (an empty placeholder until card
 P4-08) carry `cache_control`; the cost events show the cache reads and writes.
+
+**Streamed speech** (card P2-05, docs/tts.md): with a `speech` engine (brain/voice/tts.py) the reply is spoken a
+sentence at a time while the model is still writing it, through `speak_line` (the `speak` tool, so the same registry
+path and boundary). Before a tool runs, the text so far is spoken as it stands and nothing more is said until the
+model writes again; a tool that takes longer than TTS_FILLER_AFTER_S gets one "One moment." per turn. The turn ends
+once the model's text is complete; the engine hands the last sentences to the body in its own time. `interrupt()`
+stops the model stream (or a retry wait: no further call is made), a running tool call, the sentence queue and the
+body's speech together (the turn ends `cancelled` and keeps nothing; a turn already ending with a failure says no fixed
+line). A reply already partly spoken is never retried, since the retry would say it again. Without an engine the whole
+reply is said at the end, as before.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import itertools
 import json
@@ -40,19 +51,23 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import obs
 from ..body.types import Image
 from ..config import Config
 from ..limits import (CONSOLE_MAX_CHARS, HISTORY_TURNS_MAX, MAX_IMAGES_IN_CONTEXT, MAX_TURN_SECONDS,
                       MAX_TURN_TOOL_CALLS, MODEL_CALL_TIMEOUT_S, MODEL_RETRIES_MAX, MODEL_RETRY_BACKOFF_S,
-                      POKE_MIN_INTERVAL_S, SYSTEM_PROMPT_MAX_BYTES, TOOL_RESULT_MAX_BYTES)
+                      POKE_MIN_INTERVAL_S, SYSTEM_PROMPT_MAX_BYTES, TOOL_RESULT_MAX_BYTES, TTS_FILLER_AFTER_S,
+                      TURN_GRACE_S)
 from ..obs.files import read_capped
 from .budget import Refusal, SpendGuard
 from .capture import PromptCapture
-from .model import ModelClient, ModelFailure, ModelReply, ModelRequest, TextSink, ToolCall, describe_failure
+from .model import ModelClient, ModelFailure, ModelReply, ModelRequest, TextSink, ToolCall, Usage, describe_failure
 from .tools import Caller, InputSource, ToolRegistry, ToolResult
+
+if TYPE_CHECKING:
+    from ..voice.tts import TtsEngine
 
 log = logging.getLogger("brain.agent.loop")
 
@@ -61,7 +76,7 @@ MEMORY_PLACEHOLDER = "Memory notes about people and places: none yet."
 IMAGE_TOKENS_WORST = 3136  # (1568 / 28) squared: the most one picture can cost in input tokens
 CHARS_PER_TOKEN_LOW = 3  # a cautious chars-per-token ratio for the reservation estimate (real text is about 4)
 IMAGE_REMOVED_NOTE = "(An earlier picture was removed from this conversation to keep its cost down.)"
-TURN_GRACE_S = 5.0  # the backstop allows this long past MAX_TURN_SECONDS for the turn to wind down
+FILLER_LINE = "One moment."  # said once per turn when a tool runs longer than TTS_FILLER_AFTER_S (streamed speech only)
 
 FALLBACK = {
     "budget": "I have reached my spending limit, so I can't think about that right now.",
@@ -75,7 +90,7 @@ FALLBACK = {
     "internal": "Sorry, something went wrong inside me.",
 }
 MODEL_FAILURE_OUTCOME = {"truncated": "truncated", "malformed": "malformed", "too_large": "malformed",
-                         "stalled": "timeout", "timeout": "timeout"}
+                         "stalled": "timeout", "timeout": "timeout", "cancelled": "cancelled"}
 _LABEL = {InputSource.LOCAL_CONSOLE: "[console]", InputSource.REMOTE_CONSOLE: "[remote console]",
           InputSource.BODY: "[app | unknown speaker]", InputSource.TOOL_RESULT: "[tool result]"}
 _MARKUP = re.compile(r"[*#_`~>|\\]+|\[|\]|\(|\)|https?://\S+")
@@ -157,7 +172,8 @@ class TurnInput:
 @dataclass(frozen=True)
 class TurnResult:
     turn_id: str
-    outcome: str  # ok, budget, loop_limit, timeout, refusal, empty, truncated, malformed, model_error, internal
+    outcome: str  # ok, budget, loop_limit, timeout, refusal, empty, truncated, malformed, model_error, internal,
+    #   cancelled (interrupted: nothing kept, nothing more said)
     reply: str  # what was said (or printed when it could not be said)
     spoken: bool
     tool_calls: int
@@ -218,6 +234,9 @@ class _Turn:
     cost: float = 0.0
     spoke: bool = False
     warning: str | None = None
+    interrupted: bool = False
+    filler_said: bool = False
+    wake: asyncio.Event = field(default_factory=asyncio.Event)  # set by interrupt(): cuts a retry wait short
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
@@ -265,7 +284,8 @@ class Agent:
     """See the module docstring. `on_text` gets the reply's text as it streams (for a console display)."""
 
     def __init__(self, registry: ToolRegistry, model: ModelClient, guard: SpendGuard, *, settings: AgentSettings,
-                 prompt: SystemPrompt, capture: PromptCapture | None = None, on_text: TextSink | None = None):
+                 prompt: SystemPrompt, capture: PromptCapture | None = None, on_text: TextSink | None = None,
+                 speech: TtsEngine | None = None, filler: bool = True):
         self.registry = registry
         self.model = model
         self.guard = guard
@@ -273,6 +293,11 @@ class Agent:
         self.prompt = prompt
         self.capture = capture
         self.on_text = on_text
+        self.speech = speech  # streamed speech (card P2-05); None: the whole reply is said at the end
+        self.filler = filler
+        self._current: _Turn | None = None
+        self._model_task: asyncio.Task[ModelReply] | None = None
+        self._tool_task: asyncio.Task[ToolResult] | None = None
         self._kept: list[_Kept] = []
         self._lock = asyncio.Lock()
         self._turn_numbers = itertools.count(1)
@@ -368,6 +393,9 @@ class Agent:
         images = tuple(i for i in inp.images if isinstance(i, Image))
         t.inp = TurnInput(inp.text if isinstance(inp.text, str) else "", source, inp.kind, images, bool(inp.careful))
         t.sources = [source] + [InputSource.BODY] * len(images)
+        self._current = t
+        if self.speech is not None:
+            self.speech.start(turn_id)
         obs.emit("turn.start", f"turn {turn_id} ({t.inp.kind})", turn_id=turn_id, kind=t.inp.kind,
                  sources=sorted({s.value for s in self.context_sources() + t.sources}), images=len(images),
                  chars=len(t.inp.text), careful=t.inp.careful, history_turns=len(self._kept))
@@ -378,10 +406,13 @@ class Agent:
         except Exception as e:  # broad-except: a turn must end with a result and a spoken line, never an exception
             log.exception("turn %s failed unexpectedly", turn_id)
             result = await self._fail(t, "internal", type(e).__name__)
+        finally:
+            self._current = None
         obs.emit("turn.end", f"turn {turn_id} {result.outcome}", turn_id=turn_id, outcome=result.outcome,
                  code=result.code, tool_calls=result.tool_calls, model_calls=result.model_calls, spoken=result.spoken,
                  channel=result.channel, cost_usd=round(result.cost_usd, 8),
-                 ms=round((time.monotonic() - t0) * 1000, 1), level="INFO" if result.outcome == "ok" else "WARNING")
+                 ms=round((time.monotonic() - t0) * 1000, 1),
+                 level="INFO" if result.outcome in ("ok", "cancelled") else "WARNING")
         return result
 
     def _caller(self, t: _Turn) -> Caller:
@@ -391,11 +422,15 @@ class Agent:
         message, _ = self._user_message(t.inp)
         t.messages.append(message)
         while True:
+            if t.interrupted:
+                return self._cancelled(t)
             if t.remaining() <= 0:
                 return await self._fail(t, "timeout", "turn_deadline")
             caller = self._caller(t)
             request = self._request(t, caller)
             reply = await self._call_model(t, request)
+            if t.interrupted or (not isinstance(reply, ModelReply) and reply[0] == "cancelled"):
+                return self._cancelled(t)
             if not isinstance(reply, ModelReply):
                 return await self._fail(t, *reply)
             calls = reply.tool_calls
@@ -410,12 +445,13 @@ class Agent:
                                 MAX_TURN_TOOL_CALLS)
                     return await self._fail(t, "loop_limit", f"{t.tool_calls + len(calls)} calls asked")
                 t.messages.append({"role": "assistant", "content": list(reply.blocks)})
-                results = []
-                for call in calls:
-                    result = await self._run_tool(t, call)
-                    if result is None:
-                        return await self._fail(t, "timeout", "turn_deadline")
-                    results.append(result)
+                if self.speech is not None:
+                    self.speech.flush()  # the text before the tool call is said as it stands; then speech holds
+                results = await self._run_tools(t, calls)
+                if t.interrupted:
+                    return self._cancelled(t)
+                if results is None:
+                    return await self._fail(t, "timeout", "turn_deadline")
                 t.messages.append({"role": "user", "content": results})
                 continue
             if reply.stop_reason == "refusal":
@@ -431,10 +467,81 @@ class Agent:
                 t.messages.append({"role": "assistant", "content": [{"type": "text", "text": "(no words)"}]})
             self._commit(t)
             spoken = t.spoke
-            if words:
+            if self.speech is not None:
+                if t.warning:
+                    self.speech.flush()
+                    self.speech.feed_text(f" {t.warning}")
+                # The turn is over once its text is complete; handing the last sentences to the body goes on in the
+                # engine's own time (a long reply on a paced body would otherwise outlast the turn's deadline).
+                self.speech.end_text()
+                spoken = spoken or self.speech.spoke or self.speech.pending
+            elif words:
                 spoken = await self._say(t, words + (f" {t.warning}" if t.warning else ""))
             return TurnResult(t.turn_id, "ok", words, spoken, t.tool_calls, t.model_calls,
                               self._caller(t).channel.value, t.cost, None, t.warning)
+
+    async def _run_tools(self, t: _Turn, calls: tuple[ToolCall, ...]) -> list[dict[str, Any]] | None:
+        """Run the calls in order; None when the turn ran out of time. With streamed speech, a filler line is said
+        once per turn if the tools take longer than TTS_FILLER_AFTER_S."""
+        filler: asyncio.Task[None] | None = None
+        if self.speech is not None and self.filler and not t.filler_said:
+            filler = asyncio.create_task(self._filler_after(t))
+        try:
+            results = []
+            for call in calls:
+                result = await self._run_tool(t, call)
+                if result is None or t.interrupted:
+                    return None
+                results.append(result)
+            return results
+        finally:
+            if filler is not None:
+                filler.cancel()
+
+    async def _filler_after(self, t: _Turn) -> None:
+        await asyncio.sleep(TTS_FILLER_AFTER_S)
+        if self.speech is None or t.interrupted:
+            return
+        t.filler_said = True
+        obs.emit("speech.filler", "a tool is slow: a filler line is said", after_s=TTS_FILLER_AFTER_S)
+        self.speech.feed_text(FILLER_LINE)
+        self.speech.flush()
+
+    def _cancelled(self, t: _Turn) -> TurnResult:
+        """End an interrupted turn: nothing of it is kept and nothing more is said (the caller wanted silence)."""
+        log.info("turn %s interrupted", t.turn_id)
+        t.messages = []
+        return TurnResult(t.turn_id, "cancelled", "", False, t.tool_calls, t.model_calls, self._caller(t).channel.value,
+                          t.cost, "interrupted", None)
+
+    async def interrupt(self) -> bool:
+        """Barge-in: stop the reply now. One call stops the model stream (the call is abandoned), the sentence
+        queue and the body's speech. A turn that was still writing ends `cancelled`; one already written only stops
+        speaking. Returns True if a turn was running. Never raises."""
+        t = self._current
+        if t is not None:
+            t.interrupted = True
+            t.wake.set()
+        for task in (self._model_task, self._tool_task):  # the model stream, or a tool call that is running
+            if task is not None and not task.done():
+                task.cancel()
+        if self.speech is not None and (t is not None or self.speech.busy):
+            try:
+                await self.speech.cancel()
+            except Exception as e:  # broad-except: an interrupt must always return
+                log.warning("interrupt: the speech could not be cancelled (%s)", type(e).__name__)
+        return t is not None
+
+    async def speak_line(self, text: str, suggested_id: str = "") -> str | None:
+        """Say one line through the `speak` tool with the current turn's Caller (the streamed-speech `Say`).
+        Returns the body's utterance id, or None if it was not said."""
+        t = self._current
+        caller = self._caller(t) if t is not None else Caller.for_turn([InputSource.BODY])
+        r = await self.registry.call("speak", {"text": text[: self.speak_max_chars]}, caller)
+        if not r.ok or r.content is None:
+            return None
+        uid = r.content.get("utterance_id")
+        return uid if isinstance(uid, str) else None
 
     def _commit(self, t: _Turn) -> None:
         self._kept.append(_Kept(t.messages, t.sources))
@@ -448,11 +555,21 @@ class Agent:
         remaining = t.remaining()
         if remaining <= 0:
             return None
+        task = asyncio.ensure_future(asyncio.wait_for(self.registry.call(call.name, call.arguments, caller), remaining))
+        self._tool_task = task
         try:
-            r = await asyncio.wait_for(self.registry.call(call.name, call.arguments, caller), remaining)
+            r = await task
         except TimeoutError:
             obs.emit("tool.timeout", "a tool call outlasted the turn", tool=call.name[:64], timeout_s=round(remaining, 2))
             return None
+        except asyncio.CancelledError:
+            me = asyncio.current_task()
+            if not t.interrupted or (me is not None and me.cancelling()):
+                raise  # this turn itself is being cancelled, not interrupted
+            log.info("turn %s: a tool call was stopped by an interrupt", t.turn_id)
+            return None
+        finally:
+            self._tool_task = None
         t.sources.append(InputSource.TOOL_RESULT)
         if call.name == "speak" and r.ok:
             t.spoke = True
@@ -477,6 +594,8 @@ class Agent:
         """One model call with at most MODEL_RETRIES_MAX retries; (outcome, code) when it gives no reply."""
         attempt = 0
         while True:
+            if t.interrupted:
+                return "cancelled", "interrupted"
             est = estimate_input_tokens(request)
             res = self.guard.reserve(request.model, est, request.max_tokens)
             if isinstance(res, Refusal):
@@ -493,16 +612,28 @@ class Agent:
             failure: ModelFailure | None = None
             reply: ModelReply | None = None
             timeout = min(MODEL_CALL_TIMEOUT_S, t.remaining())
+            streamed = [0]  # characters of this attempt's text already handed on (and maybe spoken)
             try:
                 if timeout <= 0:
                     raise ModelFailure("timeout")
-                reply = await asyncio.wait_for(self.model.complete(request, self.on_text), timeout)
+                task = asyncio.ensure_future(self.model.complete(request, self._sink(t, streamed)))
+                self._model_task = task
+                try:
+                    reply = await asyncio.wait_for(task, timeout)
+                finally:
+                    self._model_task = None
                 if not isinstance(reply, ModelReply):
                     raise ModelFailure("malformed")
             except ModelFailure as e:
                 failure = e
             except TimeoutError:
                 failure = ModelFailure("timeout")
+            except asyncio.CancelledError:
+                me = asyncio.current_task()
+                if not t.interrupted or (me is not None and me.cancelling()):
+                    raise  # this turn itself is being cancelled, not interrupted
+                # Interrupted: the stream may have billed its input already; charge the cautious estimate.
+                failure = ModelFailure("cancelled", usage=Usage(input_tok=est, output_tok=streamed[0] // 3 + 1))
             except Exception as e:  # broad-except: a model client bug is one failed call, not a crashed turn
                 log.warning("the model client raised %s; treated as a failed call", type(e).__name__)
                 failure = ModelFailure("internal")
@@ -524,17 +655,36 @@ class Agent:
             if failure is None:  # cannot happen; keeps the types honest
                 failure = ModelFailure("internal")
             obs.emit("model.call_end", f"{request.model} failed: {failure.code}", model=request.model, call=call_id,
-                     ok=False, ms=ms, attempt=attempt, level="WARNING", **describe_failure(failure))
+                     ok=False, ms=ms, attempt=attempt, level="INFO" if failure.code == "cancelled" else "WARNING",
+                     **describe_failure(failure))
             if self.capture is not None:
                 self.capture.failure(call_id, failure)
             if failure.code == "bad_request":
                 self.reset()  # the conversation itself may be what the API refused: start it afresh
             wait = min(max(failure.retry_after_s or 0.0, MODEL_RETRY_BACKOFF_S), MODEL_RETRY_BACKOFF_S * 4)
-            if failure.retryable and attempt < MODEL_RETRIES_MAX and t.remaining() > wait + 1.0:
+            if failure.retryable and streamed[0] and self.speech is not None:
+                log.info("turn %s: the failed call had already been partly spoken; not retried", t.turn_id)
+            elif failure.retryable and attempt < MODEL_RETRIES_MAX and t.remaining() > wait + 1.0:
                 attempt += 1
-                await asyncio.sleep(wait)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(t.wake.wait(), wait)  # an interrupt ends the wait at once
+                if t.interrupted:
+                    return "cancelled", "interrupted"  # and no further (paid) call is made
                 continue
             return MODEL_FAILURE_OUTCOME.get(failure.code, "model_error"), failure.code
+
+    def _sink(self, t: _Turn, streamed: list[int]) -> TextSink:
+        """The text callback for one model call: the console display (`on_text`) and the streamed speech."""
+        def sink(piece: str) -> None:
+            streamed[0] += len(piece)
+            if self.on_text is not None:
+                try:
+                    self.on_text(piece)
+                except Exception:  # broad-except: a display callback must never break the reply
+                    log.warning("the text display callback failed; the reply continues")
+            if self.speech is not None and not t.interrupted:
+                self.speech.feed_text(piece)
+        return sink
 
     async def _say(self, t: _Turn, words: str) -> bool:
         """Speak through the speak tool (the same path, schema and boundary as a model's call). True if said."""
@@ -551,13 +701,21 @@ class Agent:
         if outcome == "budget":
             line = FALLBACK["budget"]
         log.warning("turn %s ended: %s (%s)", t.turn_id, outcome, code)
+        if self.speech is not None and not t.interrupted:
+            try:  # what was already streamed is said to its end; the fixed line follows it
+                await asyncio.wait_for(self.speech.finish(), MODEL_CALL_TIMEOUT_S)
+            except TimeoutError:
+                log.warning("turn %s: the streamed speech did not finish in time", t.turn_id)
         t.messages = []
         caller = Caller.for_turn(self.context_sources() + t.sources)
         spoken = False
-        try:
-            spoken = (await asyncio.wait_for(self.registry.call("speak", {"text": line}, caller),
-                                             MODEL_CALL_TIMEOUT_S)).ok
-        except TimeoutError:
-            spoken = False
+        if t.interrupted:  # the person asked for silence: the fixed line is not said
+            log.info("turn %s: interrupted while ending; the fixed line is not said", t.turn_id)
+        else:
+            try:
+                spoken = (await asyncio.wait_for(self.registry.call("speak", {"text": line}, caller),
+                                                 MODEL_CALL_TIMEOUT_S)).ok
+            except TimeoutError:
+                spoken = False
         return TurnResult(t.turn_id, outcome, line, spoken, t.tool_calls, t.model_calls, caller.channel.value,
                           t.cost, code, None)

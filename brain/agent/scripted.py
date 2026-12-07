@@ -13,13 +13,21 @@ capture all run. Its rules are deliberately simple and visible:
 - anything else: says it is a scripted stand-in and repeats how many words it heard.
 
 After a tool result it reports the result in one sentence (a refusal's own message when refused).
+
+`StandInReplyModel` (`python -m brain mic-check ... --reply`, card P2-05) is a second stand-in: it answers every
+turn with a short canned reply of three sentences that repeats what was heard, streamed in small pieces at about
+the pace of a fast real model (a first piece after STANDIN_FIRST_TEXT_S, then one every STANDIN_PIECE_S), so the
+sentence streaming, playback timing and cancel can be heard on a body for free. It says that it is a stand-in.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from typing import Any
 
+from ..limits import STANDIN_FIRST_TEXT_S, STANDIN_PIECE_CHARS, STANDIN_PIECE_S, STANDIN_WORDS_MAX_CHARS
 from .loop import estimate_input_tokens
 from .model import ModelReply, ModelRequest, TextSink, ToolCall, Usage
 
@@ -109,6 +117,47 @@ class ScriptedModel:
         n = len(words.split())
         return self._reply(request, f"I heard {n} word{'s' if n != 1 else ''}. I am a scripted stand-in for the "
                                     f"real model, so that is all I can say.", on_text=on_text)
+
+    async def list_models(self) -> list[str]:
+        return []
+
+    async def aclose(self) -> None:
+        return None
+
+
+def standin_reply(heard: str) -> str:
+    """The stand-in's answer to `heard`: three sentences, the first short, the second repeating the words."""
+    words = re.sub(r"[\x00-\x1f\x7f\[\]]+", " ", heard).strip()
+    words = re.sub(r"\s+", " ", words)[:STANDIN_WORDS_MAX_CHARS].rstrip(" .!?")
+    said = f"You said: {words}." if words else "I did not catch any words."
+    return (f"Hello, this is the stand-in. {said} This reply is streamed one sentence at a time, and pressing the "
+            "button while I talk stops me.")
+
+
+class StandInReplyModel:
+    """See the module docstring. No tools, no key, no network, no spend (usage is reported as zero)."""
+
+    name = "stand-in"
+
+    def __init__(self, *, first_text_s: float = STANDIN_FIRST_TEXT_S, piece_s: float = STANDIN_PIECE_S,
+                 piece_chars: int = STANDIN_PIECE_CHARS) -> None:
+        self.first_text_s, self.piece_s, self.piece_chars = first_text_s, piece_s, max(1, piece_chars)
+        self.calls = 0
+
+    async def complete(self, request: ModelRequest, on_text: TextSink | None = None) -> ModelReply:
+        self.calls += 1
+        content = _last_user(request)
+        text = " ".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+        heard = text.split(":", 1)[-1].strip() if text.startswith("[") else text
+        if heard == "(nothing was said)":
+            heard = ""
+        reply = standin_reply(heard)
+        await asyncio.sleep(self.first_text_s)
+        for i in range(0, len(reply), self.piece_chars):
+            if on_text is not None:
+                on_text(reply[i:i + self.piece_chars])
+            await asyncio.sleep(self.piece_s)
+        return ModelReply(({"type": "text", "text": reply},), reply, (), "end_turn", Usage(), events=3)
 
     async def list_models(self) -> list[str]:
         return []

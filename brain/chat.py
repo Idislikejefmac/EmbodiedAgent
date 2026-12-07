@@ -281,6 +281,7 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
     from .agent.scripted import ScriptedModel
     from .agent.tools import ToolRegistry
     from .obs.runtime import ObsRuntime
+    from .voice.tts import SentenceSpeech
 
     try:
         prompt = load_system_prompt()
@@ -311,6 +312,8 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
     registry = ToolRegistry()
     register_body_tools(registry, body)
     agent = Agent(registry, model, guard, settings=AgentSettings.from_config(config), prompt=prompt, capture=capture)
+    speech = SentenceSpeech(body, agent.speak_line)  # replies are spoken a sentence at a time as they stream (P2-05)
+    agent.speech = speech
     session = ChatSession(agent, body, guard, options=options, out=out)
     obs.LOG.add_sink(session.show_event)
     queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -326,6 +329,7 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
             return await session.run(lines)
     finally:
         obs.LOG.remove_sink(session.show_event)
+        await speech.aclose()
         await model.aclose()
         rt.stop()
         if options.live:

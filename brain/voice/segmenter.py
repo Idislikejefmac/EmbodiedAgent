@@ -149,6 +149,15 @@ class UtteranceAudio:
     def duration_s(self) -> float:
         return len(self.pcm) / 2 / AUDIO_IN_RATE_HZ
 
+    def starting_at(self, t_us: int) -> UtteranceAudio:
+        """The audio from `t_us` on (brain clock): what came before is cut off (none if `t_us` is at or before the
+        first sample; all of it if `t_us` is past the end)."""
+        samples = max(0, min(len(self.pcm) // 2, (t_us - self.t_us) * AUDIO_IN_RATE_HZ // 1_000_000))
+        if samples == 0:
+            return self
+        return UtteranceAudio(self.pcm[samples * 2:], self.t_us + samples * 1_000_000 // AUDIO_IN_RATE_HZ,
+                              _later(self.t_body_us, samples))
+
     def chunks(self, stream_id: int = 0) -> list[AudioChunk]:
         """The audio as AudioChunks of at most AUDIO_IN_MAX_CHUNK_BYTES, ready for SttEngine.feed()."""
         out: list[AudioChunk] = []
@@ -186,13 +195,25 @@ class UtteranceEnded:
     speech_ms: int  # frames the VAD called speech
     lost_chunks: int  # chunks missing inside the utterance (bridged holes)
     audio: UtteranceAudio | None = field(repr=False)
+    # The speech itself (brain clock): the start of the first frame the VAD called speech and the end of the last one.
+    # None when no frame was speech (push-to-talk silence). The echo gate tests these, not the padded window above.
+    t_speech_start_us: int | None = None
+    t_speech_end_us: int | None = None
+
+    @property
+    def speech_window(self) -> tuple[int, int]:
+        """(start, end) of the speech itself, or of the whole utterance when no frame was speech."""
+        if self.t_speech_start_us is None or self.t_speech_end_us is None:
+            return self.t_start_us, self.t_end_us
+        return self.t_speech_start_us, self.t_speech_end_us
 
     def to_json(self) -> dict[str, Any]:
         return {"event": "utterance_ended", "utterance_id": self.utterance_id, "reason": self.reason.value,
                 "kept": self.kept, "forced": self.forced, "trigger": self.trigger.value,
                 "t_start_us": self.t_start_us, "t_end_us": self.t_end_us, "t_body_start_us": self.t_body_start_us,
                 "t_body_end_us": self.t_body_end_us, "held_ms": self.held_ms, "speech_ms": self.speech_ms,
-                "lost_chunks": self.lost_chunks, "audio_bytes": 0 if self.audio is None else len(self.audio.pcm)}
+                "lost_chunks": self.lost_chunks, "audio_bytes": 0 if self.audio is None else len(self.audio.pcm),
+                "t_speech_start_us": self.t_speech_start_us, "t_speech_end_us": self.t_speech_end_us}
 
 
 SegmentEvent = SpeechStarted | UtteranceEnded
@@ -221,6 +242,8 @@ class _Open:
     lost_chunks: int = 0
     tail_left: int | None = None  # push-to-talk, after the release: samples of tail still to collect
     tail_taken: int = 0  # tail samples collected (not counted towards the minimum length)
+    speech_start_us: int | None = None  # the first speech frame's start (brain clock)
+    speech_end_us: int | None = None  # the last speech frame's end
 
 
 class Segmenter:
@@ -412,6 +435,9 @@ class Segmenter:
         if p >= st.start_threshold:
             o.speech_frames += 1
             o.speech_span_samples = o.held_samples
+            if o.speech_start_us is None:
+                o.speech_start_us = frame.t_us
+            o.speech_end_us = frame.t_us + FRAME_US
             o.silence_ms = 0
             self._state = State.SPEECH
         elif p < st.end_threshold or self._state is State.TRAILING_SILENCE:
@@ -448,7 +474,8 @@ class Segmenter:
         kept = forced or length_ms >= self.settings.min_ms
         audio = UtteranceAudio(bytes(o.buf), o.t_us, o.t_body_us) if kept else None
         ev = UtteranceEnded(o.uid, reason, kept, forced, o.trigger, o.t_us, o.end_us, o.t_body_us, o.end_body_us,
-                            held_ms, o.speech_frames * FRAME_MS, o.lost_chunks, audio)
+                            held_ms, o.speech_frames * FRAME_MS, o.lost_chunks, audio, o.speech_start_us,
+                            o.speech_end_us)
         obs.emit("speech.ended", f"utterance {o.uid} ended ({reason.value}{', kept' if kept else ', too short'})",
                  utterance_id=o.uid, reason=reason.value, kept=kept, forced=forced, trigger=o.trigger.value,
                  t_start_us=o.t_us, t_end_us=o.end_us, held_ms=held_ms, speech_ms=ev.speech_ms,

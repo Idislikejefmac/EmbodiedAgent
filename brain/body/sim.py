@@ -9,8 +9,15 @@ What it simulates:
   body pose.
 - **Microphone**: the 16-bit WAV files of `audio_dir` in name order, round and round, in 80 ms
   chunks in real time; with no folder, two built-in tones.
+  `end_capture()` makes the microphone stop by itself: open streams end and a `mic_state` event with cause "ended"
+  is reported, as a real body's recorder failure does.
 - **Speaker, speech, navigation, stop**: recorded in plain attributes (`played`, `spoken`, `stops`)
   so tests can see what the brain asked for. `navigate` moves the simulated pose to the goal.
+- **Speech that takes time** (opt-in, card P2-05): with `speech_chars_per_s` set, spoken text is queued and
+  "played" at that many characters a second after `speech_start_ms`, one request after another, and the body
+  reports `playback_started` and `playback_finished` events (data `utterance_id`, `outcome`) as a real body's
+  voice does. `stop(audio=True)` or an interrupting request cuts the playing one off at once (`outcome`
+  "stopped") and drops the waiting ones. Without it, speech is only recorded and no playback event is sent.
 - **Its own clock**: body time runs `clock_offset_us` ahead of brain time, so code that confuses the
   two clocks fails in tests instead of on the real link.
 - **A link that can drop**: `set_link(False)` makes the body unreachable while the adapter stays up
@@ -25,11 +32,13 @@ import asyncio
 import logging
 import math
 import uuid
+from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from .. import obs
+from ..limits import SIM_SPEECH_START_MS
 from ..transport.protocol import now_us
 from . import sim_assets
 from .base import (MAX_EDGE_PX_RANGE, MAX_POSE_RATE_HZ, Body, BodyError, BodyUnavailable, check_real,
@@ -56,7 +65,8 @@ class SimBody(Body):
                  capabilities: Iterable[Capability] | None = None, side_m: float = 2.0,
                  walk_speed_m_s: float = 0.5, height_m: float = 1.4, nav_speed_m_s: float = 1.0,
                  clock_offset_us: int = 76_222_231_000, battery_pct: float = 87.0, temperature_c: float = 31.0,
-                 pose_queue: int = POSE_QUEUE, audio_queue: int = AUDIO_QUEUE):
+                 pose_queue: int = POSE_QUEUE, audio_queue: int = AUDIO_QUEUE,
+                 speech_chars_per_s: float | None = None, speech_start_ms: float = SIM_SPEECH_START_MS):
         self._image_dir = None if image_dir is None else Path(image_dir)
         self._audio_dir = None if audio_dir is None else Path(audio_dir)
         self._capabilities = ALL_CAPABILITIES if capabilities is None else frozenset(Capability(c) for c in capabilities)
@@ -69,10 +79,19 @@ class SimBody(Body):
         self.temperature_c = check_real("temperature_c", temperature_c)
         self._pose_queue = check_whole("pose_queue", pose_queue)
         self._audio_queue = check_whole("audio_queue", audio_queue)
+        self.speech_chars_per_s = (None if speech_chars_per_s is None else
+                                   check_real("speech_chars_per_s", speech_chars_per_s, low=0, low_open=True))
+        self.speech_start_ms = check_real("speech_start_ms", speech_start_ms, low=0)
+        self._speech_queue: deque[tuple[str, str]] = deque()
+        self._speech_task: asyncio.Task[None] | None = None
+        self._speech_now: str | None = None  # the utterance being played (or about to start)
+        self._speech_started: str | None = None  # ... once its playback_started has been reported
         self._running = False
         self._link_up = False
         self._events: Fanout[BodyEvent] = Fanout()
         self._producers: set[asyncio.Task[None]] = set()
+        self._mic_producers: set[asyncio.Task[None]] = set()  # the microphone streams' producers (end_capture ends them)
+        self._mic_streams: list[Subscription[AudioChunk]] = []  # open microphone streams (end_capture counts them)
         self._images: list[tuple[str, bytes]] = []
         self._audio: list[tuple[int, int, bytes]] = []
         self._image_count = 0
@@ -137,6 +156,7 @@ class SimBody(Body):
         if not self._running:
             return
         self._cancel_nav("cancelled")
+        self._speech_flush("stopped", report=False)
         self.set_link(False)
         self._running = False
         for task in list(self._producers):
@@ -173,6 +193,8 @@ class SimBody(Body):
         self._need_link()
         obs.emit("body.stop", "stop", body="sim", motion=motion, audio=audio)
         self.stops.append((motion, audio))
+        if audio:
+            self._speech_flush("stopped")
         if motion:
             if self._mode == "nav":
                 self._cancel_nav("cancelled")
@@ -313,7 +335,27 @@ class SimBody(Body):
                                      sample_rate_hz=rate)
                     seq += 1
 
-        return spawn_stream(self._audio_queue, produce, self._producers, name="microphone")
+        before = set(self._producers)
+        stream = spawn_stream(self._audio_queue, produce, self._producers, name="microphone")
+        self._mic_producers = {t for t in self._mic_producers if not t.done()} | (self._producers - before)
+        self._mic_streams = [s for s in self._mic_streams if not s.closed] + [stream]
+        return stream
+
+    def end_capture(self) -> int:
+        """Test control: the microphone stops by itself (a recorder failure on a real body). Every open microphone
+        stream ends after what it has queued, and the body reports `mic_state` with cause "ended", as the link's
+        bodies do (protocol/v0.md section 4.7). Returns how many streams were ended."""
+        open_streams = [s for s in self._mic_streams if not s.closed]
+        self._mic_streams = []
+        for task in list(self._mic_producers):
+            task.cancel()
+        self._mic_producers = set()
+        if open_streams:
+            obs.emit("body.mic_ended", "the body ended microphone capture by itself", body="sim",
+                     stream_id=self._stream_count, streams_ended=len(open_streams))
+            self._emit("mic_state", {"capturing": False, "muted": False, "requested": True,
+                                     "stream_id": self._stream_count, "cause": "ended"})
+        return len(open_streams)
 
     # ---- speaker ---------------------------------------------------------------------------------
 
@@ -341,6 +383,39 @@ class SimBody(Body):
         obs.emit("body.speak", "speak text", body="sim", utterance_id=utterance_id, chars=len(text),
                  interrupt=interrupt)
         self.spoken.append((utterance_id, text, interrupt))
+        if self.speech_chars_per_s is not None:
+            if interrupt:
+                self._speech_flush("stopped")
+            self._speech_queue.append((utterance_id, text))
+            if self._speech_task is None or self._speech_task.done():
+                self._speech_task = asyncio.create_task(self._speak_loop())
+
+    async def _speak_loop(self) -> None:
+        """Play the queued speech one request at a time, reporting each start and end as events."""
+        cps = self.speech_chars_per_s or 1.0
+        while self._speech_queue and self._running:
+            uid, text = self._speech_queue.popleft()
+            self._speech_now = uid
+            await asyncio.sleep(self.speech_start_ms / 1000)
+            if self._speech_now != uid:
+                return  # cut off before it started: a stop reports nothing for it
+            self._speech_started = uid
+            self._emit("playback_started", {"utterance_id": uid})
+            await asyncio.sleep(len(text) / cps)
+            if self._speech_now == uid:
+                self._speech_now = self._speech_started = None
+                self._emit("playback_finished", {"utterance_id": uid, "outcome": "done"})
+
+    def _speech_flush(self, outcome: str, *, report: bool = True) -> None:
+        """Cut off the playing request (it reports `outcome` if it had started) and drop the waiting ones."""
+        self._speech_queue.clear()
+        task, self._speech_task = self._speech_task, None
+        playing, self._speech_now = self._speech_now, None
+        if task is not None and not task.done():
+            task.cancel()
+        started, self._speech_started = self._speech_started, None
+        if playing is not None and report and started == playing:
+            self._emit("playback_finished", {"utterance_id": playing, "outcome": outcome})
 
     # ---- navigation ------------------------------------------------------------------------------
 

@@ -178,6 +178,7 @@ STATE_FILE_MAX_BYTES = 64 * 1024  # data/state.json; a larger file is quarantine
 # All Provisional (card P0-07, 15 Nov 2026) unless marked Appendix A: confirm by measurement at G1 and G4.
 MAX_TURN_TOOL_CALLS = 8  # tool calls in one agent turn: the loop breaker (Appendix A.4). Jeff's interim cap.
 MAX_TURN_SECONDS = 60.0  # one whole agent turn, every model call and tool included (Appendix A.4).
+TURN_GRACE_S = 5.0  # the turn's backstop allows this long past MAX_TURN_SECONDS for the turn to wind down.
 MODEL_CALL_TIMEOUT_S = 45.0  # one model request from send to the last streamed event (inside the turn's time).
 MODEL_STREAM_IDLE_S = 30.0  # no streamed event for this long ends the request as stalled (Appendix A.4).
 MODEL_CONNECT_TIMEOUT_S = 10.0  # opening the HTTPS connection to the model API.
@@ -266,3 +267,53 @@ STT_HINTS_JOINED_MAX_BYTES = 200  # the hints joined by spaces, in UTF-8 bytes. 
 #   A longer list is refused, not trimmed.
 STT_UTTERANCE_TIMEOUT_S = STT_DECODE_TIMEOUT_S + 5.0  # one attempt at one utterance, as the caller sees it (a backstop over the engine's own limit; assumes a warm engine).
 STT_UTTERANCE_ATTEMPTS = 2  # the first try and one retry; then the body says "I didn't catch that."
+
+# ---- A.8 text to speech: sentence streaming to the body's own voice (P2-05; docs/tts.md). Provisional. -------------
+TTS_SENTENCE_MAX_CHARS = 250  # a sentence with no end in sight is cut here (at the last comma or space before it), so
+#   speech can start: about 15 s of speech. The speak tool's own maximum (2,000) is far above it.
+TTS_MERGE_MAX_CHARS = 400  # sentences already waiting when the body has room are joined into one request up to this.
+TTS_BODY_QUEUE_MAX = 3  # sentences handed to the body and not yet finished; more wait in the brain, where cancel is
+#   instant. The body's own queue holds 8 (Limits.kt SPEECH_MAX_QUEUED).
+TTS_EST_S_PER_CHAR = 0.1  # a sentence's expected playing time, when the body reports no `playback_finished`: this per
+TTS_EST_SLACK_S = 1.0  # character plus this; only then is its place in the body queue given up (a lost event).
+TTS_FILLER_AFTER_S = 1.5  # a tool call running longer than this gets one short filler line ("One moment.") per turn.
+TTS_FIRST_AUDIO_TARGET_MS = 400  # card P2-05 acceptance: first audio within this of the first complete sentence.
+TTS_GAP_TARGET_MS = 500  # card P2-05 acceptance: no gap between sentences longer than this.
+TTS_SILENCE_TARGET_MS = 200  # card P2-05 step 5: one cancel call silences everything within this.
+TTS_CHECK_TRIES_MAX = 50  # `tts-check --tries`: cancel tries in one run (the card asks for 10).
+STANDIN_WORDS_MAX_CHARS = 200  # the stand-in reply (`mic-check --reply`) repeats at most this much of what was heard.
+TTS_QUIET_WAIT_S = 30.0  # `mic-check --reply` at its end: the last reply may take this long to be heard before the body closes.
+SIM_SPEECH_CHARS_PER_S = 14.0  # `tts-check --body sim`: the simulated voice's pace (about 150 words a minute).
+TTS_GONE_KEPT = 64  # sentences dropped by cancels whose late playback events are still recognised (oldest forgotten).
+TTS_EARLY_EVENTS_KEPT = 32  # playback events for utterance ids not yet known (the body answered before `say` returned),
+#   kept until their sentence is registered; oldest dropped first.
+TTS_EARLY_EVENT_KEEP_S = 10.0  # ... and kept at most this long (the link's own wait for a speak ack is 5 s).
+TTS_CHECK_CANCEL_AFTER_S = 0.8  # `tts-check`: how long the body talks before each cancel.
+TTS_CHECK_EVENT_WAIT_S = 5.0  # `tts-check`: how long to wait for a playback event before giving up on it.
+TTS_CHECK_SETTLE_S = 0.5  # `tts-check`: after each cancel, events still on their way are awaited this long.
+TTS_CHECK_SPEECH_WAIT_S = 60.0  # `tts-check`: how long the whole check reply may take to be heard.
+STANDIN_FIRST_TEXT_S = 0.35  # the stand-in model (`mic-check --reply`, tts-check): simulated time to its first text.
+STANDIN_PIECE_S = 0.03  # ... the wait between its streamed pieces;
+STANDIN_PIECE_CHARS = 6  # ... and the characters in one piece (a token or two).
+
+# ---- A.9 echo handling: half-duplex gate, push-to-talk barge-in, own-voice guard (P2-07 steps 1 to 4, built early with
+# Jeff's go on 6 Dec 2026; docs/vad.md "Echo handling"). Provisional: tune with `tts-check --listen` on the phone. ----------
+ECHO_TAIL_MS = 300  # after the body's speech ends, hands-free speech that begins within this is still dropped (the room's echo).
+ECHO_TAIL_MS_MAX = 10_000  # the largest tail a SpeakingGate accepts.
+GATE_UNSENT_PLAYBACK_MAX_S = 30.0  # speech the brain did not send through the gate (a `playback_started` it only heard
+#   about) holds the gate until its `playback_finished`, or this long at most.
+GATE_UNSENT_PLAYBACK_KEPT = 8  # ... and at most this many such lines are held at once (the oldest is ended first).
+GATE_SPANS_KEPT = 64  # past speaking spans kept for the overlap check (bounded; older ones are long over).
+OWN_VOICE_WINDOW_S = 10.0  # the own-voice guard compares a transcript with what the body said in the last 10 s (the card's number),
+#   counted back from the utterance's speech, not from when its text arrived.
+OWN_VOICE_WINDOW_S_MAX = 600.0  # the largest window a SpeakingGate accepts.
+OWN_VOICE_MIN_WORDS = 7  # a transcript of fewer words is never dropped as own voice: a short genuine reply ("turn left",
+#   "set a timer for ten minutes") often repeats the agent's words, and the half-duplex gate covers echo while it speaks.
+OWN_VOICE_MATCH_THRESHOLD = 0.85  # ... a longer one is dropped when at least this share of its letters lie in runs shared
+#   with that text (docs/vad.md "Echo handling" has the measured table).
+OWN_VOICE_MIN_RUN_CHARS = 5  # only shared runs of this many characters (spaces included) count, so a shared "the" never matches,
+#   while a misheard word ("lonely" for "lovely", "to day" for "today") breaks a run only locally.
+OWN_VOICE_LINES_KEPT = 64  # spoken lines held for the guard at most (in memory only, never written).
+UTTERANCE_ID_MAX_CHARS = 64  # an utterance id the brain makes (for the body's speech or speech to text) is cut to this
+#   (the protocol's and speech to text's limit for an id).
+SIM_SPEECH_START_MS = 40.0  # the sim body's default delay before a line starts "playing".

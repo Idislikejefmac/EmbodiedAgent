@@ -40,6 +40,15 @@ object AndroidSpeech {
     /** Told (on the main thread) when [usable] changes; the link uses it to offer speak_local late. */
     @Volatile var onUsableChanged: ((Boolean) -> Unit)? = null
 
+    /** Told (on the main thread) when a request starts or ends playing (SpeechController.onPlayback); must only post. */
+    @Volatile var onPlayback: ((String, Boolean, String) -> Unit)? = null
+
+    init {
+        core.onPlayback = { id, started, outcome ->
+            onPlayback?.let { cb -> try { cb(id, started, outcome) } catch (t: Throwable) { Log.e(BrainLink.TAG, "playback listener failed", t) } }
+        }
+    }
+
     private var appContext: Context? = null
     private var linkOwned = false
     private var testOwned = false
@@ -76,6 +85,19 @@ object AndroidSpeech {
                 } catch (t2: Throwable) {
                     Log.e(BrainLink.TAG, "speech reply failed", t2)
                 }
+            }
+        }
+    }
+
+    /** `stop_audio_out` (P2-05): stop speaking now and drop the queue. [done] gets the count, on the main thread. */
+    fun stopAll(done: (Int) -> Unit) {
+        main.post {
+            var n = 0
+            guarded("stopAll") { n = core.stopAll() }
+            try {
+                done(n)
+            } catch (t: Throwable) {
+                Log.e(BrainLink.TAG, "speech stop reply failed", t)
             }
         }
     }

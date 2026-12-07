@@ -25,10 +25,10 @@
 <body>
 
 <h1>Questions for Jeff</h1>
-<p class="meta">EmbodiedAgent. Last updated 6 Dec 2026, 16:35. Only questions that are waiting for you now are listed.
+<p class="meta">EmbodiedAgent. Last updated 6 Dec 2026, evening. Only questions that are waiting for you now are listed.
 To answer, type the line shown (or your own words) in the Claude Code window.</p>
 
-<h2>Waiting for you (1)</h2>
+<h2>Waiting for you (2)</h2>
 
 <div class="q">
   <h3>1. Does today's 5-minute push-to-talk run count as the 5-minute microphone run you were owed?</h3>
@@ -39,10 +39,27 @@ To answer, type the line shown (or your own words) in the Claude Code window.</p
   not start a hands-free run until you say).</p>
 </div>
 
+<div class="q">
+  <h3>2. Should the laptop record how the phone was paired, and refuse the microphone to an adb-paired phone?</h3>
+  <p class="blocks">Needed before: the test design's microphone pairing checks (T-P2-02-011 and -019), and before the
+  microphone is used outside development.</p>
+  <p>The test design says the laptop should only stream the microphone from a phone that was paired on screen (a code
+  shown by the laptop and confirmed on the phone), not one paired over the USB debugging cable (adb). Today the laptop
+  cannot tell the two apart: both end with the same secret, and nothing records how it was delivered. On-screen pairing
+  does not exist yet (you deferred it on 6 Dec), so adb is the only way, and refusing the microphone for adb now would
+  switch the microphone off completely.</p>
+  <p>Recommended: the laptop's own pairing command writes "paired by adb" next to the secret now (a small change to how
+  the secret is stored; <code>pair --rotate</code> resets it), and the refusal is switched on only when on-screen pairing
+  is built. Nothing the phone says can change the record.</p>
+  <p>To accept: <code class="say">pairing record: yes, refuse later</code>. Alternative: <code class="say">pairing
+  record: wait</code> (nothing changes until on-screen pairing is built).</p>
+</div>
+
 <h2>Already answered</h2>
 <div class="answered">
 <table>
   <tr><th>When</th><th>Question</th><th>Your decision</th></tr>
+  <tr><td>6 Dec 2026, about 17:15</td><td>Try spoken replies (P2-05) on the phone now?</td><td>"I don't have time to check on the phone, can you presume success and continue on to the next set of logic, then have a fable model audit that as well". The phone try is owed, not passed. Next built: not hearing itself and push-to-talk interrupt (the early parts of P2-07) and three small fixes; a Fable audit of P2-05 and of that work.</td></tr>
   <tr><td>6 Dec 2026, 16:35</td><td>Spoken replies (P2-05): which voice, and paid Claude calls now?</td><td>"voice: phone, build with stand-in". The phone's built-in voice speaks; no paid voice service. P2-05 is built and tested against a stand-in for Claude's stream, with no paid calls; paid replies stay "later". The "Syd" names check: "We'll worry about the Syd thing later".</td></tr>
   <tr><td>6 Dec 2026, 16:18</td><td>Speech-to-text speed: about 330 ms from release to words, against the card's 300 ms (four tries on the phone, <code>docs/stt.md</code>)</td><td>"accept small.en float16 at 330 ms". <code>config.toml</code> now says <code>small.en</code> with <code>float16</code>.</td></tr>
   <tr><td>6 Dec 2026, 15:24</td><td>Speech to text: keep it on the laptop, or also use a paid cloud service?</td><td>"speech to text: laptop only". The laptop's own model is the only engine; the plan's cloud steps for P2-04 are dropped (DEC-024).</td></tr>

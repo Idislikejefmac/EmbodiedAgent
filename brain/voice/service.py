@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from .. import obs
 from ..body.base import Body
 from ..body.types import AudioChunk
-from ..limits import STT_UTTERANCE_ATTEMPTS, STT_UTTERANCE_TIMEOUT_S
+from ..limits import STT_UTTERANCE_ATTEMPTS, STT_UTTERANCE_TIMEOUT_S, UTTERANCE_ID_MAX_CHARS
 from .stt import SttBadAudio, SttCancelled, SttEngine, SttError, SttResult
 
 STT_DIDNT_CATCH = "I didn't catch that."  # spoken through Body.speak_text when every attempt fails
@@ -68,7 +68,8 @@ class UtteranceTranscriber:
         if self._body is None:
             return
         try:
-            await self._body.speak_text(STT_DIDNT_CATCH, utterance_id=f"catch-{uid}"[:64], interrupt=True)
+            await self._body.speak_text(STT_DIDNT_CATCH, utterance_id=f"catch-{uid}"[:UTTERANCE_ID_MAX_CHARS],
+                                        interrupt=True)
         except Exception as e:  # broad-except: a body that cannot speak must not stop the listening
             obs.emit("speech.stt_retry", "the 'I didn't catch that' line could not be spoken", level="WARNING",
                      utterance_id=uid, code=type(e).__name__)

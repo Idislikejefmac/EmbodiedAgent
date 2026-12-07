@@ -461,10 +461,13 @@ def test_mic_check_segment_transcribe_echo_end_to_end_on_the_sim_body(tmp_path, 
     assert mic_check(args, _sim_config(tmp_path)) == 0
     out = capsys.readouterr().out
     assert "mic-000001 ended: end_silence, kept" in out
-    assert "mic-000002 ended: stream_end, kept" in out  # ended by the listen's end, then still decoded and echoed
-    assert "mic-000002: heard: hello there" in out and "mic-check: ok" in out
-    assert [s for s in bodies[0].spoken] == [("echo-mic-000001", "I heard: hello there", True),
-                                             ("echo-mic-000002", "I heard: hello there", True)]
+    assert "mic-000002 ended: stream_end, kept" in out  # ended by the listen's end
+    # The second utterance began while the first echo was (by estimate: the sim reports no playback) still being
+    # said, so the half-duplex gate (card P2-07) dropped it before speech to text: hands-free hears itself otherwise.
+    assert "mic-000002 dropped: the body was speaking (half-duplex)" in out
+    assert "mic-000002: heard" not in out and "mic-check: ok" in out
+    assert "echo handling: 1 hands-free utterance(s) dropped while the body spoke" in out
+    assert [s for s in bodies[0].spoken] == [("echo-mic-000001", "I heard: hello there", True)]
 
 
 def test_mic_check_refuses_to_listen_when_the_speech_model_cannot_be_loaded(tmp_path, monkeypatch, capsys):

@@ -1,4 +1,4 @@
-"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check].
+"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check].
 
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
@@ -24,7 +24,17 @@ mic-check: listen to a body's microphone for some seconds (--body sim or phone):
     --transcribe (at most UTTERANCE_MAX_S, 30 s) the local speech model also prints what was said. With --segment
     push-to-talk or hands-free the voice-activity segmenter (docs/vad.md) prints each utterance as it starts and
     ends (and --transcribe then decodes each the moment it ends, while listening continues). Add --echo and the body
-    speaks "I heard: <words>" (or "I heard nothing.") after each decode; no model call. Nothing is written to disk.
+    speaks "I heard: <words>" (or "I heard nothing.") after each decode; no model call. Or add --reply and a
+    stand-in for the model (no call, no spend) answers each decode with a three-sentence reply streamed to the body a
+    sentence at a time; pressing push-to-talk while it talks cancels it (barge-in). Hands-free utterances that overlap
+    the body's own speech are dropped (half-duplex), and so is a hands-free transcript that repeats what the body just
+    said (own-voice guard; card P2-07, docs/vad.md). Nothing is written to disk.
+tts-check: streamed speech on a body (--body sim or phone), no model call: one three-sentence reply, then --tries
+    cancels; prints first audio, the gaps between sentences and the time from each cancel to silence (docs/tts.md).
+    With --listen it also counts the utterances the body's microphone picks up while it speaks (self-triggers).
+
+If the brain's port (config [network]) is already taken, a command that listens on it (serve, and every command
+with --body phone) prints one line and exits with code 2.
 
 Every command runs under the egress guard (brain/egress.py): only the destinations in config.toml
 [egress] can be reached, plus loopback ports this process listens on. `probe` may also dial the
@@ -51,7 +61,8 @@ from typing import TYPE_CHECKING, Any
 from . import __version__, obs
 from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
-from .limits import (BODY_CHECK_WAIT_MAX_S, MIC_CHECK_MAX_S, UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
+from .limits import (BODY_CHECK_WAIT_MAX_S, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
+                     UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
                      LOG_FILE_MAX_BYTES, PORT_MAX, PORT_MIN)
 from .logsafe import CapRecordSize
 from .obs.events import COMPONENTS, LEVELS
@@ -159,7 +170,7 @@ async def _serve(args: argparse.Namespace, token: bytes, log: logging.Logger, rt
     """Run the server and its helpers as supervised components until a stop signal, or until a critical
     component can no longer run. Returns the exit code (0, or 1 / 2 from the supervisor)."""
     from .obs.supervisor import FatalComponentError, Supervisor
-    from .transport.server import BrainServer
+    from .transport.server import BrainServer, PortInUse
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -183,7 +194,10 @@ async def _serve(args: argparse.Namespace, token: bytes, log: logging.Logger, rt
         except RuntimeError as e:  # a security precondition: never run with a weaker frame limit
             raise FatalComponentError(str(e)) from None
         try:
-            await server.start()
+            try:
+                await server.start()
+            except PortInUse as e:  # retrying cannot help while another brain holds the port: stop, one line
+                raise FatalComponentError(f"could not listen on {e}") from None
             await asyncio.Future()  # runs until cancelled
         finally:
             await server.stop()
@@ -507,7 +521,9 @@ def mic_check(args: argparse.Namespace, config: Config) -> int:
     """`mic-check [--body sim|phone] [--seconds N] [--transcribe]`: card P2-02's listening check
     (brain/voice/miccheck.py). The audio is measured in memory and never written to disk (DEC-023)."""
     from .body import NotSupported, create_body
+    from .body.types import AudioChunk
     from .limits import UTTERANCE_MAX_BYTES
+    from .voice.duplex import SpeakingGate, VoicePipeline, run_follow, stop_follow
     from .voice.miccheck import LiveDecoder, listen, make_echo
     from .voice.segmenter import Mode, Segmenter, SegmentEvent, Settings, UtteranceEnded
     from .voice.vad import SileroVad, VadUnavailable
@@ -515,8 +531,16 @@ def mic_check(args: argparse.Namespace, config: Config) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s", stream=sys.stdout)
     segment = getattr(args, "segment", None)  # absent in callers built before --segment
     echo = getattr(args, "echo", False)
+    reply = getattr(args, "reply", False)
     if echo and not (segment and args.transcribe):
         print("mic-check: --echo needs --segment and --transcribe (it speaks what each utterance was decoded to)")
+        return EXIT_REFUSED
+    if reply and not (segment and args.transcribe):
+        print("mic-check: --reply needs --segment and --transcribe (the stand-in answers what each utterance was "
+              "decoded to)")
+        return EXIT_REFUSED
+    if reply and echo:
+        print("mic-check: choose --echo or --reply, not both")
         return EXIT_REFUSED
     if args.transcribe and not segment and args.seconds > UTTERANCE_MAX_S:
         print(f"mic-check: --transcribe takes at most {UTTERANCE_MAX_S} seconds (one utterance) unless --segment "
@@ -531,20 +555,23 @@ def mic_check(args: argparse.Namespace, config: Config) -> int:
             print(f"mic-check: the voice-activity model cannot be used: {e}")
             return EXIT_REFUSED
 
-    def show(events: list[SegmentEvent]) -> None:
-        for ev in events:
-            if isinstance(ev, UtteranceEnded):
-                print(f"  {ev.utterance_id} ended: {ev.reason.value}, {'kept' if ev.kept else 'too short, dropped'}"
-                      f"{', FORCED at the cap' if ev.forced else ''}; {ev.held_ms} ms held, {ev.speech_ms} ms speech, "
-                      f"{ev.lost_chunks} chunks lost")
-                if ev.audio is not None and decoder is not None:
-                    decoder.submit(ev.utterance_id, ev.audio.chunks())  # decoded now, while listening goes on
-            else:
-                print(f"  {ev.utterance_id} started ({ev.trigger.value})")
+    def show(ev: SegmentEvent) -> None:
+        if isinstance(ev, UtteranceEnded):
+            print(f"  {ev.utterance_id} ended: {ev.reason.value}, {'kept' if ev.kept else 'too short, dropped'}"
+                  f"{', FORCED at the cap' if ev.forced else ''}; {ev.held_ms} ms held, {ev.speech_ms} ms speech, "
+                  f"{ev.lost_chunks} chunks lost")
+        else:
+            print(f"  {ev.utterance_id} started ({ev.trigger.value})")
 
-    def on_chunk(chunk: Any) -> None:
-        if seg is not None:
-            show(seg.push(chunk))
+    def submit(uid: str, chunks: list[AudioChunk]) -> None:
+        if decoder is not None:
+            decoder.submit(uid, chunks)  # decoded now, while listening goes on
+
+    # The voice pipeline (brain/voice/duplex.py, card P2-07 steps 2 to 4): the half-duplex gate drops hands-free
+    # utterances that overlap the body's own speech; a push-to-talk press cancels that speech (barge-in); the
+    # own-voice guard drops a hands-free transcript that repeats what the body just said.
+    gate = SpeakingGate()
+    pipeline = VoicePipeline(seg, gate, submit, show=show) if seg is not None else None
     kind = args.body or config.body.kind
     token = None
     if kind == "phone":
@@ -561,6 +588,8 @@ def mic_check(args: argparse.Namespace, config: Config) -> int:
     async def go() -> int:
         nonlocal decoder
         engine = None
+        speech = None
+        follower = None
         try:
             if seg is not None and args.transcribe:
                 # Load and warm the speech model before listening, so the first utterance decodes fast.
@@ -586,37 +615,149 @@ def mic_check(args: argparse.Namespace, config: Config) -> int:
                     return 1
                 print(f"speech model {engine.config.model} on {engine.device_used}, "
                       + ("warm" if warm_ms is not None else "loaded (the warm-up did not run; the first decode may be slow)"))
-                decoder = LiveDecoder(engine, on_text=make_echo(body) if echo else None, body=body)
+                on_text = make_echo(body, gate) if echo else None
+                if echo and pipeline is not None:
+                    pipeline.set_interrupt(lambda: body.stop(motion=False, audio=True))  # a press cuts the echo off
+                if reply:
+                    standin, speech, on_text = _standin_agent(config, body, gate)
+                    if pipeline is not None:
+                        async def barge_in() -> None:
+                            # The agent's own speech (model stream, queue, body) and then the body's whole speech:
+                            # "I didn't catch that." is said straight through the body, not by the agent.
+                            await standin.interrupt()
+                            await body.stop(motion=False, audio=True)
+                        pipeline.set_interrupt(barge_in)
+                    print("--reply: a STAND-IN answers each utterance (not the model: no call, no spend); press the "
+                          "button while it talks to stop it")
+                decoder = LiveDecoder(engine, on_text=pipeline.guard(on_text) if pipeline is not None else on_text,
+                                      body=body)
             async with body:
                 print(f"body: {body.name}; waiting up to {args.wait:g} s for it to connect")
                 if not await body.wait_connected(args.wait):
                     print("mic-check: the body did not connect")
                     return 1
+                follower = await run_follow(gate, body)  # the body's playback events open and close the gate
                 print(f"listening for {args.seconds:g} s: speak now (the body's microphone must be allowed, not switched off)")
                 try:
-                    report = await listen(body, args.seconds, on_chunk=on_chunk,
-                                          on_idle=(lambda: show(seg.stall())) if seg is not None else None,
+                    report = await listen(body, args.seconds, on_chunk=pipeline.push if pipeline is not None else None,
+                                          on_idle=pipeline.stall if pipeline is not None else None,
                                           keep_bytes=UTTERANCE_MAX_BYTES if args.transcribe and seg is None else 0)
                 except NotSupported as e:
                     print(f"mic-check: this body offers no microphone ({e}). On the phone: a debug build, the "
                           "microphone permission granted, then Connect again")
                     return 1
                 finally:
-                    if seg is not None:
-                        show(seg.end_of_stream())  # an utterance still open is ended and submitted here
+                    if pipeline is not None:
+                        pipeline.end_of_stream()  # an utterance still open is ended and submitted here
                 drained = True
+                if pipeline is not None:
+                    await pipeline.drain()
                 if decoder is not None:  # inside the body block: the last utterances can still be echoed or answered
                     drained = await decoder.drain()  # wait for decodes still in flight
+                if speech is not None:
+                    await speech.wait_quiet(TTS_QUIET_WAIT_S)  # let the last stand-in reply be heard before the body closes
+                    await speech.aclose()
+                await stop_follow(follower)
+                follower = None
             for line in report.lines():
                 print(line)
-            ok = report.chunks > 0 and not report.silent and drained
+            if pipeline is not None:
+                print(f"echo handling: {pipeline.gated} hands-free utterance(s) dropped while the body spoke "
+                      f"(half-duplex), {pipeline.own_voice} transcript(s) dropped as the body's own voice, "
+                      f"{pipeline.barge_ins} barge-in(s)")
+            ok = report.chunks > 0 and not report.silent and not report.ended_early and drained
             if decoder is None and args.transcribe and ok:
                 ok = await _transcribe([("mic-check", report.kept)], config)
             print(f"mic-check: {'ok' if ok else 'PROBLEM'}")
             return 0 if ok else 1
         finally:
+            await stop_follow(follower)
             if engine is not None:
                 engine.close()
+
+    return asyncio.run(go())
+
+
+def _standin_agent(config: Config, body: Body, gate: Any = None) -> tuple[Any, Any, Callable[[str, str], Any]]:
+    """mic-check --reply: the real agent loop and streamed speech, with the stand-in model (brain/agent/scripted.py
+    StandInReplyModel: no key, no network, no spend). Returns (agent, speech, the decoder's on_text). `gate` (a
+    SpeakingGate), if given, is told of every sentence sent (half-duplex and the own-voice guard)."""
+    from .agent.body_tools import register_body_tools
+    from .agent.budget import SpendGuard, load_prices
+    from .agent.loop import Agent, AgentSettings, TurnInput, load_system_prompt
+    from .agent.scripted import StandInReplyModel
+    from .agent.tools import InputSource, ToolRegistry
+    from .voice.tts import SentenceSpeech
+
+    registry = ToolRegistry()
+    register_body_tools(registry, body)
+    guard = SpendGuard(config.caps, load_prices(), None)  # in memory only; the stand-in reports no usage
+    guard.start()
+    agent = Agent(registry, StandInReplyModel(), guard, settings=AgentSettings.from_config(config),
+                  prompt=load_system_prompt(), filler=False)
+    say = agent.speak_line if gate is None else gate.wrap_say(agent.speak_line)
+    speech = SentenceSpeech(body, say, on_line=lambda line: print(f"  speech: {line}"),
+                            on_cancel=None if gate is None else gate.note_cancel)
+    agent.speech = speech
+
+    async def answer(uid: str, text: str) -> None:
+        if not text.strip():
+            return
+        r = await agent.run_turn(TurnInput(text, InputSource.BODY))
+        print(f"{uid}: stand-in reply {r.outcome}" + (" (interrupted)" if r.outcome == "cancelled" else ""))
+
+    return agent, speech, answer
+
+
+def tts_check(args: argparse.Namespace, config: Config) -> int:
+    """`tts-check [--body sim|phone] [--tries N]`: card P2-05's speech measurements (brain/voice/ttscheck.py)."""
+    from .body import Capability, create_body
+    from .voice.segmenter import Mode, Segmenter, Settings
+    from .voice.ttscheck import run_tts_check
+    from .voice.vad import SileroVad, VadUnavailable
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s", stream=sys.stdout)
+    seg: Segmenter | None = None
+    if getattr(args, "listen", False):  # card P2-07 step 1: count self-triggered utterances while the body speaks
+        try:
+            seg = Segmenter(SileroVad(), Settings(mode=Mode.HANDS_FREE), id_prefix="self")
+        except VadUnavailable as e:
+            print(f"tts-check: the voice-activity model cannot be used: {e}")
+            return EXIT_REFUSED
+    kind = args.body or config.body.kind
+    token = None
+    options: dict[str, Any] = {}
+    if kind == "phone":
+        token, problem = load_token(config)
+        if token is None:
+            print(problem)
+            return EXIT_REFUSED
+    else:
+        options["speech_chars_per_s"] = SIM_SPEECH_CHARS_PER_S  # the sim's voice takes time and reports playback
+    try:
+        body = create_body(kind, config, token=token, **options)
+    except ValueError as e:
+        print(e)
+        return EXIT_REFUSED
+
+    async def go() -> int:
+        async with body:
+            print(f"body: {body.name}; waiting up to {args.wait:g} s for it to connect")
+            if not await body.wait_connected(args.wait):
+                print("tts-check: the body did not connect")
+                return 1
+            if not body.supports(Capability.SPEAK_TEXT):
+                print("tts-check: this body cannot speak (no speak_text)")
+                return 1
+            if seg is not None and not body.supports(Capability.AUDIO_IN):
+                print("tts-check: --listen needs a body with a microphone (on the phone: a debug build, the microphone "
+                      "permission granted)")
+                return 1
+            report = await run_tts_check(body, tries=args.tries, segmenter=seg)
+        for line in report.lines():
+            print(line)
+        print(f"tts-check: {'ok' if report.ok else 'PROBLEM'}")
+        return 0 if report.ok else 1
 
     return asyncio.run(go())
 
@@ -780,6 +921,19 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     mc.add_argument("--echo", action="store_true",
                     help="with --segment and --transcribe: the body speaks \"I heard: <words>\" after each utterance "
                          "(no model call; hands-free may hear itself)")
+    mc.add_argument("--reply", action="store_true",
+                    help="with --segment and --transcribe: a stand-in for the model (no call, no spend) answers each "
+                         "utterance, streamed to the body a sentence at a time; pressing the button while it talks "
+                         "stops it (card P2-05)")
+    tc = sub.add_parser("tts-check", help="streamed speech on a body: first audio, gaps and cancel times; no model call")
+    tc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
+    tc.add_argument("--tries", type=_int_in_range(0, TTS_CHECK_TRIES_MAX, "--tries"), default=10,
+                    help=f"cancel tries, 0 to {TTS_CHECK_TRIES_MAX} (the card asks for 10)")
+    tc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+                    help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
+    tc.add_argument("--listen", action="store_true",
+                    help="also listen to the body's microphone (hands-free segmenter) and count the utterances it "
+                         "emits while the body speaks, with nobody talking: self-triggers (card P2-07 step 1)")
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -898,6 +1052,14 @@ def _barrier(run: Callable[[], int]) -> int:
     except (ConfigError, KeyboardInterrupt):
         raise  # main() answers these
     except Exception as e:  # broad-except: the outermost crash barrier: one line, a crash report, no traceback
+        from .transport.server import PortInUse  # imported only now: most commands never listen
+
+        if isinstance(e, PortInUse):  # an expected refusal, not a crash: one plain line, no crash report
+            obs.emit("startup.refused", "the system refused the brain's port; not starting" if e.refused else
+                     "the brain's port is already in use; not starting",
+                     reason="port_refused" if e.refused else "port_in_use", port=e.port)
+            print(f"{_run['command']}: could not listen on {e}", file=sys.stderr)
+            return EXIT_REFUSED
         return _crashed(e)
 
 
@@ -934,6 +1096,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return stt_check(args, config)
     if args.cmd == "mic-check":
         return mic_check(args, config)
+    if args.cmd == "tts-check":
+        return tts_check(args, config)
     return info(config)
 
 

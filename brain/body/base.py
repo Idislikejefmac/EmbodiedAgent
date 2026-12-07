@@ -14,7 +14,7 @@ Shape of the interface:
 - **Streams** for things that keep coming: `events()`, `pose_stream()`, `audio_in_stream()`. Each call
   returns an independent `BodyStream` that the caller must close, from any task. A stream does not
   end when the body drops off the link; it goes quiet and a `link_state` event says why. It ends when
-  the body is closed. A slow consumer loses its oldest items (brain/body/streams.py).
+  the body is closed (a microphone stream also when the body ends capture by itself). A slow consumer loses its oldest items (brain/body/streams.py).
 - **Mandatory core**, on every body: `start`, `close`, `connected`, `wait_connected`, `clock_sync`,
   `status`, `events`, `stop`.
 - **Capability-gated** methods: each is named by one `Capability`. If the capability is in
@@ -210,7 +210,10 @@ class Body(ABC):
 
     def audio_in_stream(self) -> BodyStream[AudioChunk]:
         """[Capability.AUDIO_IN] Microphone audio in chunks (nominally 80 ms of 16 kHz mono). The
-        microphone runs only while at least one such stream is open."""
+        microphone runs only while at least one such stream is open. If the body ends capture by itself
+        (its recorder stopped, not a mute), every open microphone stream ends (after what is queued) and
+        the body raises a `mic_state` event with `cause` "ended"; a consumer that wants to go on listening
+        opens a new stream."""
         raise self._refuse(Capability.AUDIO_IN)
 
     async def play_audio(self, chunk: AudioChunk, *, utterance_id: str, final: bool = False) -> None:
@@ -221,7 +224,9 @@ class Body(ABC):
     async def speak_text(self, text: str, *, utterance_id: str, interrupt: bool = False) -> None:
         """[Capability.SPEAK_TEXT] Speak `text` with the body's own text-to-speech. The text is spoken,
         never interpreted. `interrupt=True` cuts off whatever is being said. Returns once the body has
-        the request, not when speech ends. (The G1 skeleton's voice; streamed TTS uses play_audio.)"""
+        the request, not when speech ends. Replies are streamed through it a sentence at a time
+        (card P2-05, brain/voice/tts.py). A body may report `playback_started` and `playback_finished`
+        events with the `utterance_id` (docs/tts.md), and `stop(audio=True)` silences it."""
         raise self._refuse(Capability.SPEAK_TEXT)
 
     async def navigate(self, goal: NavGoal) -> str:

@@ -8,12 +8,14 @@ Built so far (card P0-06): status (the `get_status` command), events (the `event
 `link_state` raised here when a body connects or drops), stop, and the clock offset. Card P0-07 adds
 speak_text (the `speak_local` message), present only when the connected body offers `speak_local` in its
 hello. Card P2-02 adds audio_in_stream (the `start_audio_in` and `stop_audio_in` commands and the `audio_in`
-message), present only when the body offers `audio_in` and both commands. Every other method raises
+message), present only when the body offers `audio_in` and both commands. Card P2-05 makes `stop(audio=True)`
+send `stop_audio_out` when the body offers it (its speech stops at once). Every other method raises
 NotYetImplemented, naming the card that builds it.
 
 Microphone: the body's microphone is asked to run only while at least one audio stream is open here.
 One task (`_mic_loop`) keeps the body in step with that: it sends start when the first stream opens or
-a body (re)connects with streams open, and stop when the last closes. Audio is never written anywhere
+a body (re)connects with streams open, and stop when the last closes. When the body ends capture by itself
+(`mic_state` with cause "ended"), the open streams are ended and the request is withdrawn (`_mic_ended`). Audio is never written anywhere
 by this module; it goes to the open streams and nowhere else.
 """
 
@@ -66,6 +68,9 @@ class LinkBody(Body):
         self._mic_wake = asyncio.Event()
         self._mic_task: asyncio.Task[None] | None = None
         self._mic_on: Link | None = None  # the link whose body acknowledged start_audio_in (and no stop since)
+        # The link whose body ended capture by itself: a stop is owed to it before any new start, even if a stream
+        # reopened at once (the body is not capturing, whatever `_mic_on` says).
+        self._mic_stop_owed: Link | None = None
         self._mic_stream_id: int | None = None  # of the last chunk, to count the chunks missing before the next
         self._mic_next_seq = 0
         self._mic_lost = 0  # chunks missing in the current stream (gaps in seq)
@@ -120,7 +125,7 @@ class LinkBody(Body):
             if self._mic_task is not None:
                 self._mic_task.cancel()
                 self._mic_task = None
-            self._mic_on = None
+            self._mic_on = self._mic_stop_owed = None
             await self._server.stop()
             self._events.close()
             self._mic.close()
@@ -170,7 +175,7 @@ class LinkBody(Body):
         if self._link is not link:
             return  # an older connection that was already replaced
         self._link = None
-        self._mic_on = None
+        self._mic_on = self._mic_stop_owed = None
         self._connected.clear()
         log.info("body disconnected")
         obs.emit("body.link", "body disconnected", body=self._name, connected=False)
@@ -196,6 +201,9 @@ class LinkBody(Body):
                 self._mic_retry_s = AUDIO_IN_START_RETRY_S
                 self._mic_kick()
             self._events.publish(BodyEvent(name, data, self._brain_time(msg["ts_body"], r.rx_us), msg["ts_body"]))
+            if name == "mic_state" and data.get("cause") == "ended" and data.get("capturing") is False \
+                    and self._mic_on is link:
+                self._mic_ended(data)
         elif r.type == "audio_in":
             await self._on_audio(link, r)
         else:
@@ -246,11 +254,29 @@ class LinkBody(Body):
         return self._events.subscribe()
 
     async def stop(self, *, motion: bool = True, audio: bool = True) -> None:
-        if self._link is None:
+        """`audio`: sends `stop_audio_out` (protocol/v0.md section 8) when the body offers it, and waits for the ack:
+        the body's speech stops and its queue is dropped (card P2-05, the speaker part of P2-01). Nothing that moves
+        is driven over the link yet, so `motion` has nothing to stop."""
+        link = self._link
+        if link is None:
             raise BodyUnavailable("no body is connected")
-        obs.emit("body.stop", "stop (nothing is driven over the link yet)", body=self._name, motion=motion, audio=audio)
-        # Nothing is driven over the link yet, so there is nothing to stop. When speaker output is
-        # built (card P2-01) this sends the stop_audio_out command for `audio`.
+        if not (audio and "stop_audio_out" in self._peer_commands(link)):
+            obs.emit("body.stop", "stop (nothing to stop over the link)", body=self._name, motion=motion, audio=audio)
+            return
+        obs.emit("body.stop", "stop_audio_out sent", body=self._name, motion=motion, audio=audio)
+        try:
+            await link.request("command", {"name": "stop_audio_out", "args": {}}, expect="ack",
+                               timeout=self.status_timeout_s)
+        except (LinkClosed, ConnectionClosed):
+            raise BodyUnavailable("the link closed while stopping") from None
+        except TimeoutError:
+            obs.emit("body.request", "stop_audio_out was not acknowledged", body=self._name, command="stop_audio_out",
+                     outcome="timeout")
+            raise BodyTimeout("the body did not acknowledge stop_audio_out") from None
+        except RequestError as e:
+            obs.emit("body.request", "stop_audio_out was refused", body=self._name, command="stop_audio_out",
+                     outcome=f"refused ({e.code})")
+            raise BodyError("the body refused stop_audio_out", code="refused") from None
 
     # ---- capability-gated: not built over the link yet --------------------------------------------
 
@@ -299,10 +325,15 @@ class LinkBody(Body):
                     continue  # look again: the last stream may have closed while the body was answering
                 await self._mic_backoff()
                 continue
-            if not wanted and self._mic_on is not None:
+            owed = self._mic_on is not None and self._mic_on is self._mic_stop_owed
+            if (not wanted or owed) and self._mic_on is not None:
+                # Nothing wanted, or the body ended capture by itself: stop (then, if a stream is open, the next
+                # pass starts it again, since a body that ended capture is not capturing for a reopened stream).
                 on, self._mic_on = self._mic_on, None
                 if on is link:
                     if await self._mic_command(on, "stop_audio_in") is not None:
+                        if self._mic_stop_owed is on:
+                            self._mic_stop_owed = None
                         obs.emit("body.stream", "microphone stopped on the body", stream="microphone", open=False,
                                  dropped=self._mic_lost)
                     elif self._link is on and self._mic_on is None:
@@ -323,6 +354,22 @@ class LinkBody(Body):
             await asyncio.wait_for(self._mic_wake.wait(), delay)
         except TimeoutError:  # swallowed: the retry interval passed
             pass
+
+    def _mic_ended(self, data: dict[str, Any]) -> None:
+        """The body says its capture ended by itself (`mic_state` cause "ended": its recorder stopped; protocol/v0.md
+        section 4.7). Every open microphone stream ends after what it has queued, so a consumer sees the end at once
+        (a segmenter closes its open utterance) instead of a silence. The brain's request is then withdrawn: the mic
+        loop sends `stop_audio_in` (the body's request flag would otherwise stand). A consumer that wants to go on
+        listening opens a new stream, which asks for the microphone again: the stop is owed (`_mic_stop_owed`) even
+        if that stream opened before the mic loop ran, so stop and then start are sent."""
+        self._mic_stop_owed = self._mic_on
+        self._mic_kick()
+        sid = data.get("stream_id")
+        ended = self._mic.end_subscribers()
+        log.warning("the body ended microphone capture by itself (stream %s); %d open stream(s) ended",
+                    sid if isinstance(sid, int) and not isinstance(sid, bool) else "?", ended)
+        obs.emit("body.mic_ended", "the body ended microphone capture by itself", body=self._name,
+                 stream_id=sid if isinstance(sid, int) and not isinstance(sid, bool) else None, streams_ended=ended)
 
     def _mic_reset_counts(self, stream_id: int | None) -> None:
         self._mic_stream_id, self._mic_next_seq, self._mic_lost = stream_id, 0, 0

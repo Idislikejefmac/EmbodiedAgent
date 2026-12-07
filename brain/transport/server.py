@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import math
 import secrets
@@ -45,6 +46,34 @@ def _rate(name: str, value: object) -> float:
             or not 1 <= value <= PEER_RATE_SANITY_MAX:
         raise ValueError(f"{name} must be a number from 1 to {PEER_RATE_SANITY_MAX:g}")
     return float(value)
+
+
+# "Address already in use" on POSIX and Windows (errno.EADDRINUSE is WSAEADDRINUSE, 10048, there).
+ADDRESS_IN_USE_ERRNOS = frozenset({errno.EADDRINUSE})
+# Windows' "access denied" (WSAEACCES): a port in a range the system reserved (Hyper-V, WSL), blocked by policy, or held
+# with SO_EXCLUSIVEADDRUSE. Not "in use" by another brain as a rule, so it gets its own message. On POSIX a refused
+# port is EACCES (13), which is not caught here: it reaches the crash barrier.
+WINDOWS_ACCESS_DENIED_ERRNO = getattr(errno, "WSAEACCES", 10013)
+
+
+class PortInUse(OSError):
+    """The brain could not listen: the address is taken (another brain is running, usually) or, `refused`, the
+    system would not let it use the port (Windows' access denied)."""
+
+    def __init__(self, host: str, port: int, *, refused: bool = False):
+        if refused:
+            text = (f"{host}:{port}: the system refused the port (access denied): it may be reserved by the system "
+                    f"(for example for Hyper-V or WSL; `netsh interface ipv4 show excludedportrange protocol=tcp` "
+                    f"lists those ranges) or held exclusively by another program; use another port "
+                    f"(config [network] port)")
+        else:
+            text = (f"{host}:{port} is already in use (is another brain running, for example `serve` or a check "
+                    f"with --body phone?); stop it, or use another port (config [network] port)")
+        super().__init__(WINDOWS_ACCESS_DENIED_ERRNO if refused else errno.EADDRINUSE, text)
+        self.host, self.port, self.refused = host, port, refused
+
+    def __str__(self) -> str:
+        return str(self.strerror)
 
 
 def new_session_id() -> str:
@@ -122,15 +151,23 @@ class BrainServer:
                                "limit frames before authentication (tested with websockets 17.4)")
 
     async def start(self) -> BrainServer:
+        """Listen. Raises PortInUse when the address is taken (another brain, usually) or refused by the system."""
         self.check_library()
-        self._server = await serve(
-            self._handle, self.host, self.port,
-            max_size=MAX_FRAME_BYTES,
-            max_queue=WS_RECV_QUEUE_FRAMES,  # at most a few frames (32 MiB worst case) buffered per connection
-            ping_interval=None,  # liveness comes from protocol heartbeats
-            compression=None,
-            origins=[None],  # refuse any request with an Origin header: web pages may not act as a body
-        )
+        try:
+            self._server = await serve(
+                self._handle, self.host, self.port,
+                max_size=MAX_FRAME_BYTES,
+                max_queue=WS_RECV_QUEUE_FRAMES,  # at most a few frames (32 MiB worst case) buffered per connection
+                ping_interval=None,  # liveness comes from protocol heartbeats
+                compression=None,
+                origins=[None],  # refuse any request with an Origin header: web pages may not act as a body
+            )
+        except OSError as e:
+            if e.errno in ADDRESS_IN_USE_ERRNOS:
+                raise PortInUse(self.host, self.port) from None
+            if e.errno == WINDOWS_ACCESS_DENIED_ERRNO:
+                raise PortInUse(self.host, self.port, refused=True) from None
+            raise
         self.port = self._server.sockets[0].getsockname()[1]
         log.info("listening on ws://%s:%d/ (protocol v%d, brain boot_id %s)", self.host, self.port,
                  p.PROTOCOL_VERSION, self.boot_id)

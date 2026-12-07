@@ -24,11 +24,12 @@ from .. import obs
 from ..body.base import Body
 from ..body.types import AudioChunk
 from ..limits import (ECHO_SPEAK_MAX_CHARS, MIC_CHECK_MAX_S, MIC_CHECK_SILENT_PEAK, SEGMENT_STALL_S, STT_UTTERANCE_TIMEOUT_S,
-                      UTTERANCE_MAX_BYTES)
+                      UTTERANCE_ID_MAX_CHARS, UTTERANCE_MAX_BYTES)
 
 from .service import UtteranceTranscriber
 
 if TYPE_CHECKING:
+    from .duplex import SpeakingGate
     from .stt import SttEngine
 
 
@@ -49,6 +50,7 @@ class MicReport:
     samples: int = 0
     formats: set[tuple[int, int]] = field(default_factory=set)  # (sample rate, channels)
     dropped_here: int = 0  # lost in this consumer's own queue (too slow), not by the body or the link
+    ended_early: bool = False  # the stream ended before the time was up: the body ended capture (or closed)
     kept: list[AudioChunk] = field(default_factory=list, repr=False)
     _last_seq: dict[int, int] = field(default_factory=dict, repr=False)  # stream id -> highest seq seen
 
@@ -108,6 +110,9 @@ class MicReport:
                f"lost {self.lost} of {self.expected} ({self.lost_pct:.2f} percent; the card allows under 0.5), "
                f"out of order {self.out_of_order}, streams {self.streams}, lost in this check's own queue {self.dropped_here}",
                f"level: peak {db(self.peak)}, average {db(self.rms)}; push-to-talk held on {self.ptt_chunks} chunks"]
+        if self.ended_early:
+            out.append(f"THE BODY ENDED CAPTURE BY ITSELF after {self.seconds:.1f} s (its recorder stopped); the listen "
+                       "ended early and an open utterance was closed")
         if self.chunks == 0:
             out.append("NO AUDIO ARRIVED: is the microphone switched off on the body, or its permission missing?")
         elif self.silent:
@@ -122,11 +127,16 @@ def echo_line(text: str) -> str:
     return f"I heard: {words}"[:ECHO_SPEAK_MAX_CHARS] if words else "I heard nothing."
 
 
-def make_echo(body: Body) -> Callable[[str, str], Awaitable[None]]:
+def make_echo(body: Body, gate: SpeakingGate | None = None) -> Callable[[str, str], Awaitable[None]]:
     """The `on_text` for LiveDecoder: speak the echo line through the body, interrupting any earlier one.
-    The utterance id of the speech is "echo-" plus the utterance's. Raises whatever speak_text raises."""
+    The utterance id of the speech is "echo-" plus the utterance's. `gate`, if given, is told first (the
+    half-duplex gate and the own-voice guard, brain/voice/duplex.py). Raises whatever speak_text raises."""
     async def echo(uid: str, text: str) -> None:
-        await body.speak_text(echo_line(text), utterance_id=f"echo-{uid}"[:64], interrupt=True)
+        line, sid = echo_line(text), f"echo-{uid}"[:UTTERANCE_ID_MAX_CHARS]
+        if gate is not None:
+            gate.note_cancel()  # the interrupting line cuts off the one before
+            gate.note_sent(sid, line)
+        await body.speak_text(line, utterance_id=sid, interrupt=True)
     return echo
 
 
@@ -237,7 +247,8 @@ async def listen(body: Body, seconds: float, *, keep_bytes: int = 0,
             wait = left if on_idle is None else min(left, idle_s)
             try:
                 chunk = await asyncio.wait_for(anext(stream), wait)
-            except StopAsyncIteration:  # the body closed
+            except StopAsyncIteration:  # the body ended capture by itself (or closed)
+                report.ended_early = True
                 break
             except TimeoutError:
                 if on_idle is not None and wait < left:  # quiet for idle_s, and the time is not up yet

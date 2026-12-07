@@ -37,7 +37,8 @@ class BodyStream[T](Protocol):
     Iterate with `async for`; call `aclose()` when done (or use `contextlib.aclosing`). Closing is how
     the body learns nobody is listening any more (for example, to switch the microphone off), and it
     may be called from any task: a consumer waiting in `async for` then simply ends.
-    The iteration ends by itself only when the body is closed. `dropped` counts the items this
+    The iteration ends by itself only when the body is closed, or, for the microphone, when the body ends capture
+    by itself (its recorder stopped: protocol/v0.md section 4.7). `dropped` counts the items this
     consumer lost by being too slow (the oldest are dropped first).
     """
 
@@ -182,6 +183,16 @@ class Fanout[T]:
     def publish(self, item: T) -> None:
         for sub in list(self._subs):
             sub._push(item)
+
+    def end_subscribers(self) -> int:
+        """End every current subscription (after it has delivered what is already queued) but keep taking new ones.
+        For a source that stopped by itself (the body ended microphone capture). Returns how many were ended."""
+        subs, self._subs = self._subs, []
+        for sub in subs:
+            sub._end()
+        if subs and self._on_change is not None:
+            self._on_change()
+        return len(subs)
 
     def close(self) -> None:
         """End every subscription (after it has delivered what is already queued) and refuse new ones."""

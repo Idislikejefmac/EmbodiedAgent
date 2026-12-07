@@ -160,6 +160,7 @@ object BrainLink {
         token = LinkSettings.loadToken(ctx)
         micMuted = LinkSettings.loadMuted(ctx)
         AndroidSpeech.onUsableChanged = { usable -> post { onSpeechUsableChanged(usable) } }
+        AndroidSpeech.onPlayback = { id, started, outcome -> post { onPlayback(id, started, outcome) } }
         AndroidSpeech.acquire(ctx)  // starts the text-to-speech engine; the hello offers speak_local only if it is usable
         if (token == null) {
             stopInternal("not paired with a brain: run `python -m brain pair` on the laptop", State.NOT_PAIRED)
@@ -350,7 +351,8 @@ object BrainLink {
             .put("versions", JSONArray(listOf(Protocol.VERSION)))
             .put("boot_id", bootId)
             .put("capabilities", JSONArray(capabilities))
-            .put("commands", JSONArray(MicStream.helloCommands(Protocol.IMPLEMENTED_COMMANDS, micUsable)))
+            .put("commands", JSONArray(MicStream.helloCommands(
+                SpeechController.helloCommands(Protocol.IMPLEMENTED_COMMANDS, speechUsable), micUsable)))
             .put("auth", JSONObject().put("nonce", LinkAuth.newNonce()))
         helloId = sendCritical("hello", payload) ?: return
         transcript = mutableListOf(LinkAuth.digest(lastSentText))
@@ -361,6 +363,10 @@ object BrainLink {
     private fun teardown(closeCode: Int?, reason: String) {
         gen++ // ignore any further callbacks from the old socket
         if (phase == Phase.READY) logClockSummary()
+        // The brain that queued this speech can no longer time or cancel it: stop it (P2-05 audit item 11).
+        if (SpeechController.stopOnLinkDown(phase == Phase.READY, helloOfferedSpeech)) {
+            AndroidSpeech.stopAll { n -> if (n > 0) log("link down: $n speech request(s) stopped") }
+        }
         stopCapture("link down")  // the microphone never outlives the connection that asked for it
         mic.reset()
         showMic()
@@ -424,6 +430,7 @@ object BrainLink {
         started = false
         teardown(closeCode, "body stopped")
         AndroidSpeech.onUsableChanged = null
+        AndroidSpeech.onPlayback = null
         AndroidSpeech.release()
         stable = false
         downSinceMs = 0
@@ -804,6 +811,21 @@ object BrainLink {
                     sayMicState("start_audio_in")
                 }
             }
+            "stop_audio_out" -> {
+                if (!helloOfferedSpeech) {
+                    sendError(Protocol.ProtocolException("not_implemented", "this body offered no speech", replyTo = id))
+                } else {
+                    val myGen = gen  // the ack must not reach a later connection
+                    AndroidSpeech.stopAll { n ->
+                        post {
+                            if (myGen == gen && phase == Phase.READY) {
+                                sendCritical("ack", JSONObject().put("status", "ok").put("result", JSONObject().put("stopped", n)), replyTo = id)
+                            }
+                            log("command stop_audio_out: $n request(s) stopped")
+                        }
+                    }
+                }
+            }
             "stop_audio_in" -> {
                 mic.requested = false
                 stopCapture("stopped by the brain")
@@ -923,6 +945,14 @@ object BrainLink {
         micNote = note
         val muted = micMuted
         listeners.forEach { safely { it.onMic(live, muted, note) } }
+    }
+
+    /** A speech request started or ended playing (P2-05): tell the brain, which times first audio, gaps and cancels. */
+    private fun onPlayback(utteranceId: String, started: Boolean, outcome: String) {
+        if (phase != Phase.READY || !helloOfferedSpeech) return
+        val data = JSONObject().put("utterance_id", utteranceId)
+        if (!started) data.put("outcome", outcome)
+        sendCritical("event", JSONObject().put("name", if (started) "playback_started" else "playback_finished").put("data", data))
     }
 
     /** speak_local: validateFromBrain already refused bad payloads (bad_payload); this hands the text to the speech queue. */

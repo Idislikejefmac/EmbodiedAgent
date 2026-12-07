@@ -99,6 +99,9 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 300              # the card's acceptance run: under 0.5 percent of chunks lost
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 60 --segment push-to-talk --transcribe   # cut speech into utterances (card P2-03) and transcribe each
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 60 --segment push-to-talk --transcribe --echo   # the body also speaks "I heard: <words>" after each utterance (no model call)
+.\.venv\Scripts\python -m brain mic-check --body phone --seconds 120 --segment push-to-talk --transcribe --reply  # a STAND-IN (no model call) answers in three sentences, streamed a sentence at a time; press the button while it talks to stop it (card P2-05)
+.\.venv\Scripts\python -m brain tts-check --body phone   # streamed speech: first audio, gaps between sentences, 10 cancels; no model call (docs/tts.md)
+.\.venv\Scripts\python -m brain tts-check --body phone --listen   # the same, and counts what the microphone picks up of the body's own voice (docs/vad.md "Echo handling")
 ```
 
 `--body phone` starts the brain's server itself and waits for the phone: open the app and tap "Save and connect" each time, because the link stops when the check ends. The audio is measured in memory and nothing is written to disk (recordings wait for an encrypted store, DEC-023). Exit 0 means audio arrived and was not pure silence (and, with `--transcribe`, that the speech model ran); the loss figure is printed for you to read against the limit, it does not change the exit code.

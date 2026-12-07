@@ -568,6 +568,26 @@ entry = [
   { id = "file_site.brain/voice/vadmodel.py:extract_from_wheel", kind = "file_site", card = "P2-03", boundary = "B10" },
   { id = "file_site.brain/voice/vadmodel.py:load_verified_model", kind = "file_site", card = "P2-03", boundary = "B10" },
   { id = "file_site.brain/voice/vadmodel.py:write_lock", kind = "file_site", card = "P2-03", boundary = "B10" },
+  # ---- P2-05 text to speech with sentence streaming (docs/tts.md) ----
+  { id = "cli_arg.brain.mic-check.--reply", kind = "cli_arg", card = "P2-05", boundary = "B11", note = "a flag; refused unless --segment and --transcribe are given, and with --echo" },
+  { id = "cli_arg.brain.tts-check.--body", kind = "cli_arg", card = "P2-05", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
+  { id = "cli_arg.brain.tts-check.--profile", kind = "cli_arg", card = "P2-05", boundary = "B11" },
+  { id = "cli_arg.brain.tts-check.--tries", kind = "cli_arg", card = "P2-05", boundary = "B11", note = "an integer 0 to TTS_CHECK_TRIES_MAX" },
+  { id = "cli_arg.brain.tts-check.--wait", kind = "cli_arg", card = "P2-05", boundary = "B11" },
+  { id = "cli_command.brain.tts-check", kind = "cli_command", card = "P2-05", boundary = "B11" },
+  { id = "event_type.speech.filler", kind = "event_type", card = "P2-05", boundary = "B10", status = "live" },
+  { id = "event_type.speech.playback", kind = "event_type", card = "P2-05", boundary = "B10", status = "live" },
+  { id = "event_type.speech.reply_cancelled", kind = "event_type", card = "P2-05", boundary = "B10", status = "live" },
+  { id = "event_type.speech.reply_end", kind = "event_type", card = "P2-05", boundary = "B10", status = "live" },
+  { id = "event_type.speech.sentence", kind = "event_type", card = "P2-05", boundary = "B10", status = "live" },
+  # ---- P2-07 steps 1 to 4, built early (6 Dec 2026): half-duplex gate, barge-in, own-voice guard (docs/vad.md) ----
+  { id = "cli_arg.brain.tts-check.--listen", kind = "cli_arg", card = "P2-07", boundary = "B11", note = "a flag; needs a body with a microphone and the voice-activity model" },
+  { id = "event_type.speech.gated", kind = "event_type", card = "P2-07", boundary = "B10", status = "live" },
+  { id = "event_type.speech.own_voice", kind = "event_type", card = "P2-07", boundary = "B10", status = "live" },
+  { id = "event_type.speech.barge_in", kind = "event_type", card = "P2-07", boundary = "B10", status = "live" },
+  # ---- P2-02 follow-up (6 Dec 2026): the body ends capture by itself ----
+  { id = "body_impl_method.SimBody.end_capture", kind = "body_impl_method", card = "P2-02", boundary = "B3", note = "a test control: the simulated recorder stops by itself" },
+  { id = "event_type.body.mic_ended", kind = "event_type", card = "P2-02", boundary = "B10", status = "live" },
 ]
 
 # ---- gate functions (docs/testing/00 section 4.4: E1a and E1b read this table) ---------------------------
