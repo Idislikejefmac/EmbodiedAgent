@@ -43,7 +43,15 @@ object Limits {
     const val CAPTURE_TIMEOUT_MS = 3_000L
     /** The largest `image.ready_ms` the schema accepts; a longer time is reported as this. */
     const val CAPTURE_READY_MS_MAX = 60_000
+    /** The camera the Camera screen uses until its switch is turned ("front" or "back", CameraFacing.wire); the
+     * switch's choice is then remembered across launches. Front for now (Jeff, 13 Dec 2026: the phone stands on
+     * the desk facing him); flip to "back" for the hand-held use (room, people, with position tracking). */
+    const val CAMERA_DEFAULT_FACING = "front"
     /** Preview frames whose gap from the previous one is over this many times the running median count as a
      * long gap (doc 20 T-P1-01-010: at most 1.5 x the median interval). */
     const val PREVIEW_GAP_FACTOR = 1.5
+
+    /** Height of the big push-to-talk button on the main screen, in dp: clearly the biggest button (others are
+     * about 48 dp) yet short enough that the buttons below it show on a 6.7" phone without scrolling. */
+    const val TALK_BUTTON_HEIGHT_DP = 112
 }

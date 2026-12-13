@@ -29,3 +29,37 @@ or extra file, a link, or a lock that disagrees with the pins is refused (`verif
 
 Smoke check (13 Dec, OpenCV 5.1.0): `cv2.FaceDetectorYN.create` and `cv2.FaceRecognizerSF.create` load both files, and
 `feature()` on a blank 112x112 image returns shape (1, 128) float32.
+
+## face-check (a development test, not the product)
+
+Jeff, 13 Dec 2026: "face test: yes". Built before the face cards P3-01 to P3-04 to answer one question: do the SFace
+vectors digiKam stored for Jeff and Syd (`data/faces/digikam_seed/`) match the vectors OpenCV computes from the phone's
+stills? digiKam may crop and align faces differently. Code: `brain/vision/facecheck.py`; tests:
+`tests/test_face_check.py`.
+
+    .\.venv\Scripts\python -m brain face-check --seed-check                                   # no camera: the seeds alone
+    .\.venv\Scripts\python -m brain face-check --body phone --seconds 120 --rate 0.5 --wait 300  # the Camera screen open
+
+Per still it asks the body for a still (through the Body interface, as `capture-check`), finds faces with YuNet,
+embeds each with SFace (`alignCrop`, then `feature`) and compares it by cosine with each seeded person: `max` (the
+largest cosine to one of the person's vectors; this rule names the face), `mean` (to the person's normalised mean
+vector) and `top5` (the mean of the five largest). One line a still, for example
+`12.0 s: 1 face: Jeff MacDermot 0.62 (max 0.62 mean 0.48 top5 0.58; next Syd Matchett 0.21) 142x180`; a best `max`
+under `--threshold` (default `FACE_MATCH_COSINE_MIN`, OpenCV's published 0.363) prints `unknown`. The summary gives
+stills, stills with a face, per-person counts, and for each rule the best and runner-up distributions (median, p10,
+p90) and the margin between them, which is the evidence, plus detection and embedding times. `--seed-check` prints
+each person's cosine to their own mean and pairwise, the cross-person cosines, and a leave-one-out count.
+
+Limits (`brain/limits.py`): `FACE_MATCH_COSINE_MIN`, `FACE_DETECT_SCORE_MIN` (0.6), `FACE_MIN_SIZE_PX` (40; smaller
+faces are counted, not matched), `FACE_CHECK_MAX_FACES` (5 a still), and the seed caps `FACE_SEED_*`.
+
+Privacy: stills are decoded in memory and dropped; no picture, crop or live vector is written, logged or sent, and no
+model is called (no cost). It emits no events of its own. The seed folder is read only. Only the people in the seed
+manifest are ever named. It needs OpenCV (the `vision` extra) and verified models (`verify_folder` before loading;
+the models are loaded from the checked bytes), and refuses with one line otherwise.
+
+Seed check, 13 Dec 2026 (396 vectors for Jeff, 441 for Syd): cosine to own mean, median 0.75 (Jeff) and 0.77 (Syd),
+p10 about 0.48; pairwise within a person, median 0.52 and 0.55 (p10 0.24 and 0.20); Jeff against Syd, median 0.004,
+p90 0.09, max 0.381; leave one out at 0.363: 822 of 837 right, 2 wrong, 13 unknown. One caution seen while building:
+a random-noise image given a made-up face box scored `max` 0.34 against Jeff's 396 vectors, so the `max` rule over
+hundreds of vectors sits higher by chance than a single comparison; read it beside `mean` and the margin.

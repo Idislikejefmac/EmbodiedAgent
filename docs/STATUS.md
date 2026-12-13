@@ -100,6 +100,27 @@ Update it whenever a session ends with the state changed.
   the question said) and SFace (Apache 2.0) pinned in `data/models/face/` by `tools/fetch_face_models.py`
   ([`faces.md`](faces.md)); both load, SFace gives 128 float32 like the digiKam vectors. And "faces may start before G2" (P3-01 to P3-04 may run alongside P1-02 to P1-05).
 
+- **13 Dec, about 12:31: front/back camera switch built** (Jeff: "camera switch: front by default"; later the back
+  camera will be the main one, one constant `Limits.CAMERA_DEFAULT_FACING`). `payload.camera` is required; a front still
+  has no pose or tracking. Uncommitted. Android tests, lints and build passed; mypy clean; quick chaos PASS (facemodel.py
+  exempted in the manifest). **Front-camera `capture-check` on the phone, 13 Dec about 13:10:** 253 of 253 requests after
+  the Camera screen opened gave a still (the 48 before it were refused `busy`, so the tool printed PROBLEM); capture to
+  ready median 52 ms, p95 72 ms, max 618 ms; round trip on the brain median 209 ms, p95 346 ms; 480x640. Owed: the same
+  run on the back camera (tracking), and a shorter Talk button so the buttons under it show (Jeff: the scroll was not
+  obvious).
+
+- **13 Dec, about 13:40: `face-check` (Jeff: "face test: yes") built and tried on the phone, front camera.** A
+  laptop-only test before P3-01 to P3-04 (`brain/vision/facecheck.py`, 28 tests, [`faces.md`](faces.md)); saves
+  nothing, no model call. digiKam's SFace vectors DO match OpenCV's on live stills: Jeff alone, 43 stills, 0.51 to
+  0.72 (Syd under 0.31); Syd ("yes, that was Syd") 0.52 to 0.72, Jeff under 0.31; with both in view, Jeff 0.37 to
+  0.54 (2 "unknown" at 0.33 and 0.35). No wrong name in 58 faces; the max, mean and top-5 rules agreed on all 58.
+  Detection 9 ms, embedding 5 ms. Third run (distance, angles, back camera for a while, Jeff's cat Sushi in view):
+  faces under 40 px (about 2 m and more) are skipped; turned away scores 0.37 to 0.41 or "unknown". **A likely false
+  match:** at 16 to 18 s a face was named Syd by the max rule (0.55, 0.51) while its mean score was 0.00 and 0.12 and
+  top-5 0.26 and 0.30: probably Sushi (not confirmed). So the max rule alone is not safe; P3-04 should use the mean or
+  top-5 score with a margin. Also built and installed: shorter Talk button, Camera button under Save and connect
+  (Jeff: "That's better"), Stop camera, camera closes when the laptop disconnects. All uncommitted.
+
 ## Next, in order
 
 1. Voice: P2-05 and P2-07 steps 1 to 4 built and passed on the phone (13 Dec). The P2-04 "Syd" check is owed. P2-07 steps 5 to 8 wait for P2-06.

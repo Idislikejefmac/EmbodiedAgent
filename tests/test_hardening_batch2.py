@@ -506,7 +506,7 @@ def test_h04_oversize_payloads_by_type_are_refused_not_fatal():
             r = await c.next_message()
             assert r.msg["payload"]["code"] == "too_large"
             img = bytes(MAX_IMAGE_BYTES + 1)
-            await c.link.send("image", {"encoding": "jpeg", "width": 1, "height": 1, "byte_length": len(img)}, data=img)
+            await c.link.send("image", {"encoding": "jpeg", "width": 1, "height": 1, "byte_length": len(img), "camera": "back"}, data=img)
             assert (await c.next_message()).msg["payload"]["code"] == "too_large"
             chunk = bytes(AUDIO_IN_MAX_CHUNK_BYTES + 2)
             await c.link.send("audio_in", {"stream_id": 1, "seq": 0, "encoding": "pcm_s16le", "sample_rate": 16000,
@@ -535,7 +535,7 @@ def test_h04_the_handler_queue_is_bounded_in_bytes_with_a_slow_handler():
             try:
                 start, _ = tracemalloc.get_traced_memory()
                 for _ in range(30):
-                    await c.link.send("image", {"encoding": "jpeg", "width": 1, "height": 1, "byte_length": len(img)},
+                    await c.link.send("image", {"encoding": "jpeg", "width": 1, "height": 1, "byte_length": len(img), "camera": "back"},
                                       data=img)
                 await asyncio.sleep(0.5)
                 _, peak = tracemalloc.get_traced_memory()

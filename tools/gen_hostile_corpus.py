@@ -280,6 +280,35 @@ def build() -> dict[str, Any]:
         m = copy.deepcopy(next(x for x in exs if x["type"] == "audio_out"))
         m["payload"]["byte_length"] = val
         c.msg(f"audio_out_byte_length_{k}", m, p.BRAIN)
+    # image `camera` (protocol/v0.md 4.6, 13 Dec 2026): required, front or back; a front still has no pose or tracking
+    img = next(x for x in exs if x["type"] == "image")
+    img_front = copy.deepcopy(img)
+    img_front["payload"]["camera"] = "front"
+    del img_front["payload"]["pose"], img_front["payload"]["tracking"]
+    c.msg("image_camera_front_ok", img_front, p.BODY)
+    for k, val in (("missing", None), ("side", "side"), ("upper", "FRONT"), ("empty", ""), ("null", "null"),
+                   ("int", 1), ("list", ["front"]), ("trailing_space", "front ")):
+        m = copy.deepcopy(img_front)
+        if k == "missing":
+            del m["payload"]["camera"]
+        else:
+            m["payload"]["camera"] = None if k == "null" else val
+        c.msg(f"image_camera_{k}", m, p.BODY)
+    m = copy.deepcopy(img_front)
+    m["payload"]["pose"] = img["payload"]["pose"]
+    c.msg("image_camera_front_with_pose", m, p.BODY)
+    for state in ("ok", "lost"):
+        m = copy.deepcopy(img_front)
+        m["payload"]["tracking"] = state
+        c.msg(f"image_camera_front_with_tracking_{state}", m, p.BODY)
+    m = copy.deepcopy(img)
+    del m["payload"]["camera"]
+    c.msg("image_camera_back_missing_older_body", m, p.BODY)
+    m = copy.deepcopy(img)
+    del m["payload"]["pose"]
+    m["payload"]["tracking"] = "lost"
+    c.msg("image_camera_back_lost_no_pose_ok", m, p.BODY)
+    c.msg("image_camera_front_from_brain", img_front, p.BRAIN)
 
     # ---- wrong types for every envelope field and payload field of every example ----
     wrong_vals = {"null": None, "str": "x", "int": 7, "float": 1.5, "true": True, "list": [], "obj": {}}

@@ -6,7 +6,8 @@ What it simulates:
   at the origin facing world -z and turning left at each corner. The pose is a pure function of time.
 - **Images**: the PNG and JPEG files of `image_dir` in name order, round and round; with no folder,
   three built-in synthetic PNGs. The camera is the body's reference point, so `camera_pose` is the
-  body pose.
+  body pose. `camera` ("back" by default, or "front") says which camera takes them; a front still has no
+  `camera_pose` and no `tracking`, as on a real body.
 - **Microphone**: the 16-bit WAV files of `audio_dir` in name order, round and round, in 80 ms
   chunks in real time; with no folder, two built-in tones.
   `end_capture()` makes the microphone stop by itself: open streams end and a `mic_state` event with cause "ended"
@@ -45,8 +46,8 @@ from . import sim_assets
 from .base import (MAX_EDGE_PX_RANGE, MAX_POSE_RATE_HZ, Body, BodyError, BodyUnavailable, check_real,
                    check_whole)
 from .streams import AUDIO_EVENT_EVERY, AUDIO_QUEUE, POSE_QUEUE, BodyStream, Fanout, Subscription, spawn_stream
-from .types import (ADAPTER_EVENT_NAMES, IDENTIFIER, AudioChunk, BodyEvent, BodyStatus, Capability, ClockSync, Image, NavGoal, Pose,
-                    TrackingState, quaternion_from_heading)
+from .types import (ADAPTER_EVENT_NAMES, IDENTIFIER, AudioChunk, BodyEvent, BodyStatus, CameraFacing, Capability, ClockSync,
+                    Image, NavGoal, Pose, TrackingState, quaternion_from_heading)
 
 log = logging.getLogger("brain.body.sim")
 
@@ -67,8 +68,10 @@ class SimBody(Body):
                  walk_speed_m_s: float = 0.5, height_m: float = 1.4, nav_speed_m_s: float = 1.0,
                  clock_offset_us: int = 76_222_231_000, battery_pct: float = 87.0, temperature_c: float = 31.0,
                  pose_queue: int = POSE_QUEUE, audio_queue: int = AUDIO_QUEUE,
-                 speech_chars_per_s: float | None = None, speech_start_ms: float = SIM_SPEECH_START_MS):
+                 speech_chars_per_s: float | None = None, speech_start_ms: float = SIM_SPEECH_START_MS,
+                 camera: CameraFacing | str = CameraFacing.BACK):
         self._image_dir = None if image_dir is None else Path(image_dir)
+        self.camera = CameraFacing(camera)  # which camera takes stills; tests may change it between captures
         self._audio_dir = None if audio_dir is None else Path(audio_dir)
         self._capabilities = ALL_CAPABILITIES if capabilities is None else frozenset(Capability(c) for c in capabilities)
         self.side_m = check_real("side_m", side_m)
@@ -300,12 +303,15 @@ class SimBody(Body):
                 raise BodyError(f"the sim body cannot shrink a {encoding} image; use files no larger than "
                                 f"max_edge_px or PNG files", code="unsupported")
             data, width, height = sim_assets.shrink_png(data, max_edge_px)
-        pose = self.pose_now() if Capability.POSE in self._capabilities else None
+        back = self.camera is CameraFacing.BACK
+        pose = self.pose_now() if back and Capability.POSE in self._capabilities else None
         t = now_us()
         obs.emit("body.frame", "camera still", body="sim", image_id=f"sim-img-{self._image_count}", encoding=encoding,
-                 width_px=width, height_px=height, size_bytes=len(data))
+                 width_px=width, height_px=height, size_bytes=len(data), camera=self.camera.value)
+        # A front still has no world tracking (protocol/v0.md 4.6): no pose and no tracking state.
+        tracking = None if pose is None else pose.tracking
         return Image(f"sim-img-{self._image_count}", encoding, width, height, data, t, t + self.clock_offset_us, pose,
-                     None if pose is None else pose.tracking, round((time.monotonic() - t0) * 1000))
+                     tracking, round((time.monotonic() - t0) * 1000), self.camera)
 
     # ---- microphone ------------------------------------------------------------------------------
 

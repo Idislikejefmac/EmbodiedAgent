@@ -19,9 +19,11 @@ object CameraHub {
     class Request(val commandId: Long, val maxEdge: Int, val receivedMs: Long, val link: Int)
 
     sealed class Result(val request: Request) {
-        /** [pose] is x, y, z, qx, qy, qz, qw of the camera as the upright picture shows it, or null. */
+        /** [pose] is x, y, z, qx, qy, qz, qw of the camera as the upright picture shows it, or null; [tracking]
+         *  is null for a front still (no world tracking: neither is sent, protocol/v0.md 4.6). */
         class Still(request: Request, val jpeg: ByteArray, val width: Int, val height: Int, val tsUs: Long,
-                    val pose: FloatArray?, val frameId: String, val tracking: String, val readyMs: Int) : Result(request)
+                    val pose: FloatArray?, val frameId: String, val tracking: String?, val readyMs: Int,
+                    val facing: CameraFacing) : Result(request)
         /** [code] is the protocol error code sent: `busy` (try again later) or `internal` (the still could not be made). */
         class Failed(request: Request, val reason: String, val code: String = "busy") : Result(request)
     }
@@ -34,6 +36,8 @@ object CameraHub {
     /** True while the Camera screen runs an ARCore session that is producing frames. */
     @Volatile var open = false
         private set
+    /** The camera the Camera screen is using (or will use when it opens); set by the screen. */
+    @Volatile var facing: CameraFacing = CameraFacing.fromStored(null)
     /** Where results go: set by the link, which posts them to its own thread. */
     @Volatile var onResult: ((Result) -> Unit)? = null
 
@@ -99,7 +103,7 @@ object CameraHub {
 
     /** get_status `camera` data: counters only, never pixels. */
     fun statusJson(): org.json.JSONObject = org.json.JSONObject()
-        .put("running", open).put("stills", stills).put("refused", refused).put("failed", failed)
+        .put("running", open).put("camera", facing.wire).put("stills", stills).put("refused", refused).put("failed", failed)
         .put("images_acquired", acquired).put("images_closed", closed)
 
     /** The hello offers the camera only when ARCore is supported here and the camera permission is granted. */

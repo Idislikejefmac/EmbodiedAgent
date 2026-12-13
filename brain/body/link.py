@@ -49,8 +49,8 @@ from ..transport.server import DIAGNOSTIC_EVENTS, BrainServer
 from ..vision.jpeg import MediaError, check_jpeg
 from .base import Body, BodyBusy, BodyError, BodyTimeout, BodyUnavailable
 from .streams import AUDIO_EVENT_EVERY, AUDIO_QUEUE, BodyStream, Fanout
-from .types import (ADAPTER_EVENT_NAMES, AudioChunk, BodyEvent, BodyStatus, Capability, ClockSync, Image, NavGoal,
-                    Pose, TrackingState)
+from .types import (ADAPTER_EVENT_NAMES, AudioChunk, BodyEvent, BodyStatus, CameraFacing, Capability, ClockSync, Image,
+                    NavGoal, Pose, TrackingState)
 
 log = logging.getLogger("brain.body.link")
 
@@ -348,17 +348,18 @@ class LinkBody(Body):
             if max(width, height) > max_edge_px:
                 raise MediaError(f"{width}x{height} is larger than the {max_edge_px} pixels asked for")
             checked = check_jpeg(r.data or b"", width=width, height=height)
+            camera = CameraFacing(payload["camera"])  # required; the schema refuses pose and tracking with "front"
             tracking = payload.get("tracking")
             pose_json = payload.get("pose")
             t_us = self._brain_time(msg["ts_body"], r.rx_us)
             pose = None
-            if isinstance(pose_json, dict):
+            if camera is CameraFacing.BACK and isinstance(pose_json, dict):
                 # A body sends a pose only while tracking is ok (protocol/v0.md 4.6); with no word on tracking,
                 # a pose it did send is taken as ok.
                 pose = Pose(pose_json["frame_id"], pose_json["position_m"], pose_json["orientation_xyzw"],
                             TrackingState(tracking or "ok"), t_us, msg["ts_body"])
             image = Image(f"{self._name}-img-{next(self._image_numbers)}", "jpeg", checked.width, checked.height,
-                          checked.data, t_us, msg["ts_body"], pose, tracking, payload.get("ready_ms"))
+                          checked.data, t_us, msg["ts_body"], pose, tracking, payload.get("ready_ms"), camera)
         except (MediaError, TypeError, ValueError, KeyError) as e:
             self.refused_images += 1
             link.log.warning("refused a still from the body: %s", short_repr(str(e), 160))
@@ -367,6 +368,7 @@ class LinkBody(Body):
             raise BodyError("the body's still failed the media gate", code="bad_image") from None
         obs.emit("body.frame", "camera still", body=self._name, image_id=image.image_id, encoding="jpeg",
                  width_px=image.width_px, height_px=image.height_px, size_bytes=len(image.data),
+                 camera=None if image.camera is None else image.camera.value,
                  tracking=None if image.tracking is None else image.tracking.value, ready_ms=image.ready_ms,
                  metadata_removed=checked.stripped)
         return image

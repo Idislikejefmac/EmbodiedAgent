@@ -3,8 +3,11 @@
 It asks for one still every 1/rate seconds for the given time (the card: 5 minutes at 1 Hz), never two at once,
 and reports what came back: stills received, refused (`busy`, with the body's reasons), failed (timeout, the media
 gate, the link), the body's capture-to-ready time (`Image.ready_ms`: median and 95th percentile against
-CAPTURE_READY_P50_MAX_MS and CAPTURE_READY_P95_MAX_MS, DEC-054), the brain's own round trip, the tracking state of
-every still and each change of it, and the sizes seen.
+CAPTURE_READY_P50_MAX_MS and CAPTURE_READY_P95_MAX_MS, DEC-054), the brain's own round trip, the camera of each
+still (front or back), the tracking state of every still and each change of it, and the sizes seen.
+
+The pass rule: every capture gives a still, the latency limits hold, and every BACK still was taken while tracking
+was ok. FRONT stills have no world tracking (protocol/v0.md 4.6), so the tracking criterion is skipped for them.
 
 Pictures: each still is measured and dropped at once. Nothing is written to disk and nothing is sent anywhere;
 the check keeps numbers only.
@@ -20,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..body.base import Body, BodyBusy, BodyError, BodyTimeout, BodyUnavailable
+from ..body.types import CameraFacing
 from ..limits import CAPTURE_READY_P50_MAX_MS, CAPTURE_READY_P95_MAX_MS
 
 PROGRESS_EVERY_S = 10.0  # a progress line this often
@@ -44,7 +48,8 @@ class CaptureReport:
     link_lost: int = 0
     ready_ms: list[float] = field(default_factory=list)
     round_trip_ms: list[float] = field(default_factory=list)
-    tracking: Counter[str] = field(default_factory=Counter)
+    tracking: Counter[str] = field(default_factory=Counter)  # back stills (and stills that name no camera) only
+    cameras: Counter[str] = field(default_factory=Counter)
     tracking_changes: list[str] = field(default_factory=list)
     sizes: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
@@ -73,7 +78,7 @@ class CaptureReport:
             out.append("the body reported no capture-to-ready times")
         not_ok = sum(n for state, n in self.tracking.items() if state != "ok")
         if not_ok:
-            out.append(f"{not_ok} stills were taken while tracking was not ok (see the changes above: was it the "
+            out.append(f"{not_ok} back-camera stills were taken while tracking was not ok (see the changes above: was it the "
                        "capture, or the scene?)")
         return out
 
@@ -92,7 +97,8 @@ class CaptureReport:
                f"max {ms(max(self.ready_ms) if self.ready_ms else None)} ({len(self.ready_ms)} reported; must be "
                f"under {CAPTURE_READY_P50_MAX_MS} and {CAPTURE_READY_P95_MAX_MS} ms)",
                f"round trip on the brain (command to checked still): median {ms(rt50)}, p95 {ms(rt95)}",
-               "tracking at capture: " + (", ".join(f"{k} {v}" for k, v in sorted(self.tracking.items())) or "none"),
+               "camera: " + (", ".join(f"{k} {v}" for k, v in sorted(self.cameras.items())) or "none"),
+               "tracking at capture (back camera only): " + (", ".join(f"{k} {v}" for k, v in sorted(self.tracking.items())) or "none"),
                "sizes: " + (", ".join(f"{k} x{v}" for k, v in sorted(self.sizes.items())) or "none")]
         if self.tracking_changes:
             out.append("tracking changes: " + "; ".join(self.tracking_changes[:20])
@@ -141,12 +147,14 @@ async def run_capture_check(body: Body, *, seconds: float, rate_hz: float, max_e
             report.round_trip_ms.append((clock() - t0) * 1000)
             if image.ready_ms is not None:
                 report.ready_ms.append(float(image.ready_ms))
-            state = "unknown" if image.tracking is None else image.tracking.value
-            report.tracking[state] += 1
-            if state != last_tracking:
-                if last_tracking is not None:
-                    report.tracking_changes.append(f"{last_tracking} to {state} at {clock() - start:.1f} s")
-                last_tracking = state
+            report.cameras["unknown" if image.camera is None else image.camera.value] += 1
+            if image.camera is not CameraFacing.FRONT:  # a front still has no tracking to judge
+                state = "unknown" if image.tracking is None else image.tracking.value
+                report.tracking[state] += 1
+                if state != last_tracking:
+                    if last_tracking is not None:
+                        report.tracking_changes.append(f"{last_tracking} to {state} at {clock() - start:.1f} s")
+                    last_tracking = state
             report.sizes[f"{image.width_px}x{image.height_px}"] += 1
             del image  # measured; the picture itself is not kept
         if clock() >= next_progress:

@@ -66,8 +66,7 @@ class MainActivity : Activity(), BrainLink.Listener {
         // green only while the microphone is really live; held while it is off, it says so in grey.
         // The look changes in the same branches that call setPtt (and when the microphone changes while held),
         // so look and state cannot disagree.
-        val density = resources.displayMetrics.density
-        val talkHeight = maxOf((160 * density).toInt(), resources.displayMetrics.heightPixels / 3)
+        val talkHeight = (Limits.TALK_BUTTON_HEIGHT_DP * resources.displayMetrics.density).toInt()
         val talk = Button(this).apply {
             isAllCaps = false
             textSize = 28f
@@ -118,6 +117,7 @@ class MainActivity : Activity(), BrainLink.Listener {
             addView(notice)
             addView(target)
             addView(connect)
+            addView(camera)  // a main action: near Connect, so it is on screen without scrolling
             addView(stop)
             addView(poke)
             addView(micButton)
@@ -126,7 +126,6 @@ class MainActivity : Activity(), BrainLink.Listener {
                 addView(micNote)
             }
             addView(echoButton)
-            addView(camera)
             addView(arCheck)
             addView(logView)
         }

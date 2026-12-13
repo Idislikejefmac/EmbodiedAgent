@@ -260,6 +260,16 @@ VAD_LOCK_MAX_BYTES = 16 * 1024  # data/models/vad/lock.json, checked before it i
 # Face models (docs/faces.md): the pinned OpenCV Zoo files YuNet and SFace, fetched once by tools/fetch_face_models.py.
 FACE_MODEL_MAX_BYTES = 64 * 1024**2  # one face model file (the largest, SFace, is 38.7 MB); a larger file is refused unread.
 FACE_LOCK_MAX_BYTES = 16 * 1024  # data/models/face/lock.json, checked before it is parsed.
+# `face-check` (docs/faces.md "face-check"): a development test of the digiKam seed vectors against live stills, before
+# P3-01 to P3-04 (Jeff, 13 Dec 2026: "face test: yes"). Provisional values, to be revisited by the face cards.
+FACE_MATCH_COSINE_MIN = 0.363  # SFace cosine at or above which a face is named; below it, "unknown" (OpenCV's published value).
+FACE_DETECT_SCORE_MIN = 0.6  # YuNet confidence below which a detection is ignored (OpenCV Zoo default 0.9; lower to see more).
+FACE_MIN_SIZE_PX = 40  # a detected face box whose shorter side is smaller than this is counted but not matched.
+FACE_CHECK_MAX_FACES = 5  # faces matched in one still (the most confident first); more are counted only.
+FACE_SEED_FILE_MAX_BYTES = 16 * 1024**2  # one seed file in data/faces/digikam_seed/ (about 0.5 MB today); larger is refused unread.
+FACE_SEED_PEOPLE_MAX = 10  # people in the seed manifest (the extractor's own cap).
+FACE_SEED_VECTORS_MAX = 20_000  # vectors for one person (the extractor's own cap).
+FACE_CHECK_MAX_S = 1_800  # `face-check --seconds`.
 
 # Speech to text: vocabulary hints and the per-utterance retry (P2-04 steps 7 and 8, docs/stt.md "Vocabulary hints").
 STT_HINTS_MAX = 50  # hints passed to the engine for one decode (names and places); a longer list is refused, not trimmed.

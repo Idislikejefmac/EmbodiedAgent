@@ -114,6 +114,7 @@ entry = [
   { id = "field.hello.versions", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.hello.wall_time_utc", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.image.byte_length", kind = "field", card = "P0-05", boundary = "B1" },
+  { id = "field.image.camera", kind = "field", card = "P1-01", boundary = "B1" },
   { id = "field.image.encoding", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.image.height", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.image.pose", kind = "field", card = "P0-05", boundary = "B1" },
@@ -571,6 +572,10 @@ entry = [
   { id = "file_site.brain/voice/vadmodel.py:extract_from_wheel", kind = "file_site", card = "P2-03", boundary = "B10" },
   { id = "file_site.brain/voice/vadmodel.py:load_verified_model", kind = "file_site", card = "P2-03", boundary = "B10" },
   { id = "file_site.brain/voice/vadmodel.py:write_lock", kind = "file_site", card = "P2-03", boundary = "B10" },
+  # ---- face models (YuNet, SFace) store, fetched by tools/fetch_face_models.py (docs/faces.md) ----
+  { id = "file_site.brain/vision/facemodel.py:_read_capped", kind = "file_site", card = "P3-02", boundary = "B10" },
+  { id = "file_site.brain/vision/facemodel.py:verify_folder", kind = "file_site", card = "P3-02", boundary = "B10" },
+  { id = "file_site.brain/vision/facemodel.py:write_lock", kind = "file_site", card = "P3-02", boundary = "B10" },
   # ---- P2-05 text to speech with sentence streaming (docs/tts.md) ----
   { id = "cli_arg.brain.mic-check.--reply", kind = "cli_arg", card = "P2-05", boundary = "B11", note = "a flag; refused unless --segment and --transcribe are given, and with --echo" },
   { id = "cli_arg.brain.tts-check.--body", kind = "cli_arg", card = "P2-05", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
@@ -602,6 +607,17 @@ entry = [
   { id = "event_type.body.image_refused", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
   { id = "event_type.body.image_unsolicited", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
   { id = "event_type.agent.picture", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
+  # ---- face-check (13 Dec 2026, Jeff: "face test: yes"): a development test of the digiKam seeds before P3-01 to P3-04 ----
+  { id = "cli_command.brain.face-check", kind = "cli_command", card = "P3-02", boundary = "B11", note = "development test before the face cards; docs/faces.md" },
+  { id = "cli_arg.brain.face-check.--body", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
+  { id = "cli_arg.brain.face-check.--profile", kind = "cli_arg", card = "P3-02", boundary = "B11" },
+  { id = "cli_arg.brain.face-check.--seconds", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a number 1 to FACE_CHECK_MAX_S" },
+  { id = "cli_arg.brain.face-check.--rate", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a number 0.1 to CAPTURE_CHECK_RATE_HZ_MAX" },
+  { id = "cli_arg.brain.face-check.--max-edge", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "an integer CAPTURE_MAX_EDGE_PX_MIN to CAPTURE_MAX_EDGE_PX_MAX" },
+  { id = "cli_arg.brain.face-check.--wait", kind = "cli_arg", card = "P3-02", boundary = "B11" },
+  { id = "cli_arg.brain.face-check.--threshold", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a number -1 to 1" },
+  { id = "cli_arg.brain.face-check.--seed-check", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a flag" },
+  { id = "file_site.brain/vision/facecheck.py:_read_json", kind = "file_site", card = "P3-02", boundary = "B10" },
 ]
 
 # ---- gate functions (docs/testing/00 section 4.4: E1a and E1b read this table) ---------------------------
@@ -835,6 +851,16 @@ reason = "reads one small user-owned text file (<data dir>/stt_hints.txt), size-
 ids = ["file_site.brain/voice/vadmodel.py:*"]
 card = "P2-03"
 reason = "the Silero model store (size caps, pinned SHA-256, wheel extraction, lock file) is covered by tests/test_vad_model.py and the opt-in tests/test_vad_real_model.py; it follows the model_store design but has no chaos experiment yet (owed to P2-03)"
+
+[[exempt]]
+ids = ["file_site.brain/vision/facecheck.py:*"]
+card = "P3-02"
+reason = "face-check's read-only seed reader (no link, lstat first, size-capped before it is read, refuses links, odd file names, a wrong person, bad base64, non-unit or non-finite vectors, too many people or vectors) is covered by tests/test_face_check.py; a development test before P3-01 to P3-04, no chaos experiment"
+
+[[exempt]]
+ids = ["file_site.brain/vision/facemodel.py:*"]
+card = "P3-02"
+reason = "the face model store (size caps, pinned SHA-256, lock file) mirrors vadmodel.py and is covered by tests/test_face_model.py; no chaos experiment yet (owed to P3-02)"
 
 # ---- limits: Appendix A name -> where it lives today -----------------------------------------------------
 # "module:ATTR" must import and be a number (checked); "spec:", "literal:" and "provisional" are text.

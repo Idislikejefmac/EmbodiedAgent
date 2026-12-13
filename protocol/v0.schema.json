@@ -578,12 +578,20 @@
         "encoding",
         "width",
         "height",
-        "byte_length"
+        "byte_length",
+        "camera"
       ],
       "properties": {
         "encoding": {
           "enum": [
             "jpeg"
+          ]
+        },
+        "camera": {
+          "description": "Section 4.6: which camera took the still. front faces the way the screen does; back faces away. A front still carries no pose and no tracking.",
+          "enum": [
+            "front",
+            "back"
           ]
         },
         "width": {
@@ -616,7 +624,37 @@
           "minimum": 0,
           "maximum": 60000
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "camera": {
+                "const": "front"
+              }
+            },
+            "required": [
+              "camera"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "pose"
+                  ]
+                },
+                {
+                  "required": [
+                    "tracking"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     "pcm": {
       "type": "object",

@@ -10,7 +10,7 @@ import pytest
 
 from brain.body import BodyBusy, BodyError, BodyTimeout, BodyUnavailable, Capability
 from brain.body.phone import PhoneBody
-from brain.body.types import Image, TrackingState
+from brain.body.types import CameraFacing, Image, TrackingState
 from brain.limits import (CAPTURE_READY_MS_MAX, JPEG_SEGMENTS_MAX, MAX_IMAGE_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS,
                           UNSOLICITED_IMAGES_PER_MIN_MAX)
 from brain.transport import protocol as p
@@ -149,9 +149,11 @@ def test_image_carries_tracking_and_ready_time_and_round_trips():
 # ---- LinkBody.capture_image over loopback (T-P1-01-001, -005, -012, -013) --------------------------------------------
 
 
-def image_answer(data=CARD, *, width=64, height=48, pose=True, tracking="ok", ready_ms=40):
+def image_answer(data=CARD, *, width=64, height=48, pose=True, tracking="ok", ready_ms=40, camera="back", check=True):
     async def answer(client, r):
         payload = {"encoding": "jpeg", "width": width, "height": height, "byte_length": len(data)}
+        if camera is not None:
+            payload["camera"] = camera
         if pose:
             payload["pose"] = {"frame_id": "world-1", "position_m": [0.1, 1.4, -2.0],
                                "orientation_xyzw": [0.0, 0.0, 0.0, 1.0]}
@@ -159,7 +161,7 @@ def image_answer(data=CARD, *, width=64, height=48, pose=True, tracking="ok", re
             payload["tracking"] = tracking
         if ready_ms is not None:
             payload["ready_ms"] = ready_ms
-        await client.link.send("image", payload, reply_to=r.msg["id"], data=data)
+        await client.link.send("image", payload, reply_to=r.msg["id"], data=data, check=check)
     return answer
 
 
@@ -297,7 +299,7 @@ def test_the_link_dropping_mid_capture_is_unavailable():  # T-P1-01-033
 
 def test_unsolicited_images_are_dropped_counted_and_close_the_link_past_the_limit():  # T-P1-01-012
     async def go(body, client):
-        payload = {"encoding": "jpeg", "width": 64, "height": 48, "byte_length": len(CARD)}
+        payload = {"encoding": "jpeg", "width": 64, "height": 48, "byte_length": len(CARD), "camera": "back"}
         for _ in range(UNSOLICITED_IMAGES_PER_MIN_MAX):
             await client.link.send("image", payload, data=CARD)
         for _ in range(50):
@@ -332,3 +334,74 @@ def test_a_late_image_after_a_timeout_completes_nothing_and_counts_as_unsolicite
         assert body.unsolicited_images == 1 and body.connected
 
     run(with_camera(go, late, capture_timeout_s=0.3))
+
+
+# ---- front and back camera (Jeff, 13 Dec 2026: a switch on the body, front by default) --------------------------------
+
+
+def test_a_back_still_says_which_camera_took_it():
+    async def go(body, client):
+        img = await body.capture_image()
+        assert img.camera is CameraFacing.BACK and img.camera_pose is not None and img.tracking is TrackingState.OK
+
+    run(with_camera(go, image_answer()))
+
+
+def test_a_front_still_has_no_pose_and_no_tracking():
+    async def go(body, client):
+        img = await body.capture_image()
+        assert img.camera is CameraFacing.FRONT and img.camera_pose is None and img.tracking is None
+        assert img.ready_ms == 40 and img.data == check_jpeg(CARD).data
+
+    run(with_camera(go, image_answer(camera="front", pose=False, tracking=None)))
+
+
+@pytest.mark.parametrize("camera, pose, tracking", [
+    (None, True, "ok"),  # an older body: no camera field
+    ("side", False, None),  # unknown camera
+    ("FRONT", False, None),  # exact names only
+    ("front", True, None),  # a front still with a pose
+    ("front", False, "ok"),  # ... or with a tracking state
+    ("front", False, "lost"),
+])
+def test_an_image_with_a_bad_camera_field_never_reaches_the_brain(camera, pose, tracking):
+    """Put on the wire unchecked: the brain's schema refuses it (bad_payload) before LinkBody sees it, so the capture
+    is never answered with a still."""
+    async def go(body, client):
+        with pytest.raises(BodyTimeout):  # bad_payload is not fatal: the message is dropped, the request waits
+            await body.capture_image()
+        assert body.connected
+        assert body.refused_images == 0  # it never got as far as the media gate
+
+    run(with_camera(go, image_answer(camera=camera, pose=pose, tracking=tracking, check=False), capture_timeout_s=0.3))
+
+
+def test_the_image_type_refuses_a_front_still_with_pose_or_tracking():
+    img = Image("i-1", "jpeg", 64, 48, CARD, 5, 6, None, None, 7, "front")
+    assert img.camera is CameraFacing.FRONT and Image.from_json(img.to_json()) == img
+    assert Image.from_json(Image("i-2", "jpeg", 64, 48, CARD, camera="back").to_json()).camera is CameraFacing.BACK
+    with pytest.raises(ValueError):
+        Image("i-1", "jpeg", 64, 48, CARD, tracking="ok", camera="front")
+    with pytest.raises(ValueError):
+        Image("i-1", "jpeg", 64, 48, CARD, camera="side")
+
+
+@pytest.mark.parametrize("payload, ok", [
+    ({"camera": "back", "tracking": "ok"}, True),
+    ({"camera": "back"}, True),
+    ({"camera": "front"}, True),
+    ({}, False),
+    ({"camera": None}, False),
+    ({"camera": "side"}, False),
+    ({"camera": "front", "tracking": "ok"}, False),
+    ({"camera": "front", "pose": {"frame_id": "w", "position_m": [0, 0, 0], "orientation_xyzw": [0, 0, 0, 1]}}, False),
+])
+def test_the_schema_on_the_camera_field(payload, ok):
+    msg = {"v": 0, "type": "image", "id": 5, "reply_to": 4, "ts_body": 100, "ts_brain": None,
+           "payload": {"encoding": "jpeg", "width": 64, "height": 48, "byte_length": 10, **payload}}
+    if ok:
+        p.validate(msg, sender=p.BODY)
+    else:
+        with pytest.raises(p.ProtocolError) as e:
+            p.validate(msg, sender=p.BODY)
+        assert e.value.code == "bad_payload"

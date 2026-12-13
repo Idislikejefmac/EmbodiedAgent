@@ -646,6 +646,8 @@ Canonical references to read at build time: the OWASP GenAI Security Project (LL
 
 **Changed (13 Dec 2026, when built).** Prerequisites (1) and (2) were already built in P0-05 (mutual HMAC authentication in `hello`/`auth`; the body's drop-oldest send queue); a still dropped by that queue is now answered `busy`. (3) waits for P1-05. The camera runs only while the app's Camera screen is open (a background camera would need a camera-type foreground service); otherwise `capture_image` is answered `busy`. "Capture-to-ready" is measured on the phone from the command's arrival to the JPEG being ready and sent as `image.ready_ms`; `python -m brain capture-check` runs the acceptance test. The brain's media gate checks the JPEG's structure and strips metadata but does not decode it (no decoder library installed; DEC-016). Stills are kept in memory only, and no picture reaches the model without Jeff's approval for that picture (the console approval is P1-02's; until then every picture is withheld).
 
+**Changed (13 Dec 2026, Jeff's "camera switch: front by default").** The Camera screen has a front/back switch, front by default (`Limits.kt` `CAMERA_DEFAULT_FACING`, to flip to back for hand-held use) and remembered; each `image` now names its `camera`, front stills carry no pose or tracking (ARCore's front session has no world tracking), and `capture-check` skips the tracking criterion for them (protocol/v0.md 4.6).
+
 ### P1-02 Image transport and cost controls
 
 **Phase** 1 · **Depends on** P1-01, P0-06 · **Effort** M · **C** 3 · **I** 4 · **Model** Opus 5.5 (feeds agent, face service and waypoints; decides what costs money) · **Tag** TRANSFERS

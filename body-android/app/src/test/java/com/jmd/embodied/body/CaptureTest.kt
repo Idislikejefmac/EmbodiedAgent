@@ -195,4 +195,60 @@ class CaptureTest {
         assertEquals(listOf("get_status", "capture_image"), CameraHub.helloCommands(listOf("get_status"), true))
         assertEquals(listOf("get_status"), CameraHub.helloCommands(listOf("get_status"), false))
     }
+
+    // ---- front and back camera (Jeff, 13 Dec 2026: a switch, front by default) ----
+
+    @Test fun storedChoiceFallsBackToTheNamedDefault() {
+        assertEquals(Limits.CAMERA_DEFAULT_FACING, CameraFacing.fromStored(null).wire)
+        assertEquals(Limits.CAMERA_DEFAULT_FACING, CameraFacing.fromStored("sideways").wire)
+        assertEquals(Limits.CAMERA_DEFAULT_FACING, CameraFacing.fromStored("FRONT").wire)  // exact wire names only
+        assertEquals(CameraFacing.BACK, CameraFacing.fromStored("back"))
+        assertEquals(CameraFacing.FRONT, CameraFacing.fromStored("front"))
+        assertTrue(Limits.CAMERA_DEFAULT_FACING in CameraFacing.entries.map { it.wire })
+        assertEquals(CameraFacing.BACK, CameraFacing.FRONT.other())
+        assertEquals(CameraFacing.FRONT, CameraFacing.BACK.other())
+        assertTrue(CameraFacing.BACK.hasPose)
+        assertFalse(CameraFacing.FRONT.hasPose)
+    }
+
+    @Test fun frontCameraRotationTurnsTheOtherWay() {  // Camera2 JPEG_ORIENTATION rule for a front lens
+        assertEquals(270, CaptureMath.rotationDegrees(270, 0, CameraFacing.FRONT))  // portrait, the usual front sensor
+        assertEquals(180, CaptureMath.rotationDegrees(270, 90, CameraFacing.FRONT))
+        assertEquals(0, CaptureMath.rotationDegrees(270, 270, CameraFacing.FRONT))
+        assertEquals(90, CaptureMath.rotationDegrees(270, 180, CameraFacing.FRONT))
+        assertEquals(180, CaptureMath.rotationDegrees(90, 90, CameraFacing.BACK))  // back unchanged
+        assertEquals(CaptureMath.rotationDegrees(90, 90), CaptureMath.rotationDegrees(90, 90, CameraFacing.BACK))
+    }
+
+    private val somePose = floatArrayOf(1f, 2f, 3f, 0f, 0f, 0f, 1f)
+
+    @Test fun frontPayloadCarriesTheCameraAndNeitherPoseNorTracking() {
+        val p = CaptureMath.imagePayload(CameraFacing.FRONT, 480, 640, 1234, "ok", somePose, "arcore-1", 40)
+        assertEquals("front", p.getString("camera"))
+        assertFalse(p.has("pose"))
+        assertFalse(p.has("tracking"))
+        assertEquals(setOf("encoding", "width", "height", "byte_length", "camera", "ready_ms"), p.keys().asSequence().toSet())
+        assertEquals(1234, p.getInt("byte_length"))
+    }
+
+    @Test fun backPayloadCarriesTrackingAndPoseOnlyWhenOk() {
+        val ok = CaptureMath.imagePayload(CameraFacing.BACK, 640, 480, 99, "ok", somePose, "arcore-1", 12)
+        assertEquals("back", ok.getString("camera"))
+        assertEquals("ok", ok.getString("tracking"))
+        assertEquals("arcore-1", ok.getJSONObject("pose").getString("frame_id"))
+        assertEquals(3, ok.getJSONObject("pose").getJSONArray("position_m").length())
+        assertEquals(4, ok.getJSONObject("pose").getJSONArray("orientation_xyzw").length())
+        val limited = CaptureMath.imagePayload(CameraFacing.BACK, 640, 480, 99, "limited", somePose, "arcore-1", 12)
+        assertEquals("limited", limited.getString("tracking"))
+        assertFalse(limited.has("pose"))  // never a stale pose
+        val unknown = CaptureMath.imagePayload(CameraFacing.BACK, 640, 480, 99, null, null, "arcore-1", 12)
+        assertEquals("lost", unknown.getString("tracking"))
+    }
+
+    @Test fun cameraClosesOnlyWhenTheLinkDrops() {
+        assertTrue(CameraLinkRule.shouldClose(wasConnected = true, nowConnected = false))
+        assertFalse(CameraLinkRule.shouldClose(wasConnected = false, nowConnected = false))  // opened while not connected
+        assertFalse(CameraLinkRule.shouldClose(wasConnected = false, nowConnected = true))
+        assertFalse(CameraLinkRule.shouldClose(wasConnected = true, nowConnected = true))
+    }
 }

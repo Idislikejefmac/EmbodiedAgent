@@ -37,6 +37,10 @@ capture-check: card P1-01's camera run (--body sim or phone): one still every 1/
     card: 300 at 1 Hz); prints stills received, busy and failed captures, the body's capture-to-ready median and p95,
     the round trip, and the tracking state at each capture. Each still is measured and dropped: nothing is saved
     and no picture goes anywhere.
+face-check: a development test before the face cards (docs/faces.md "face-check"): one still every 1/--rate seconds
+    from the body, faces found and matched against the digiKam seed vectors in data/faces/digikam_seed/; prints a name
+    (or "unknown") and three cosine scores per face, and the best and runner-up distributions at the end. With
+    --seed-check it uses no camera and measures the seeds alone. Nothing is saved, no model is called.
 
 If the brain's port (config [network]) is already taken, a command that listens on it (serve, and every command
 with --body phone) prints one line and exits with code 2.
@@ -66,7 +70,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__, obs
 from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
-from .limits import (BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
+from .limits import (BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, FACE_CHECK_MAX_S, FACE_MATCH_COSINE_MIN, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
                      CAPTURE_MAX_EDGE_PX_MIN, DEFAULT_MAX_EDGE_PX, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
                      UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
                      LOG_FILE_MAX_BYTES, PORT_MAX, PORT_MIN)
@@ -811,6 +815,64 @@ def capture_check(args: argparse.Namespace, config: Config) -> int:
     return asyncio.run(go())
 
 
+def face_check(args: argparse.Namespace, config: Config) -> int:
+    """`face-check [--body sim|phone] [--seconds N] [--rate HZ] [--threshold C] [--seed-check]`: the digiKam seed
+    vectors against live stills (brain/vision/facecheck.py). Stills, crops and live vectors stay in memory; nothing
+    is written and no model is called."""
+    from .body import Capability, create_body
+    from .vision.facecheck import FaceCheckError, load_engine, load_seeds, run_face_check, seed_check_lines
+
+    seeds_dir = data_dir(config) / "faces" / "digikam_seed"
+    try:
+        people = load_seeds(seeds_dir)
+    except FaceCheckError as e:
+        print(f"face-check: {e}")
+        return EXIT_REFUSED
+    print("face-check: seeds " + ", ".join(f"{p.name} ({len(p.vectors)} vectors)" for p in people))
+    if args.seed_check:
+        for line in seed_check_lines(people, args.threshold):
+            print(line)
+        return 0
+    try:
+        engine = load_engine(data_dir(config) / "models" / "face")
+    except ValueError as e:  # FaceCheckError (no OpenCV) or FaceModelError (models missing or changed)
+        print(f"face-check: {e}")
+        return EXIT_REFUSED
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s", stream=sys.stdout)
+    kind = args.body or config.body.kind
+    token = None
+    if kind == "phone":
+        token, problem = load_token(config)
+        if token is None:
+            print(problem)
+            return EXIT_REFUSED
+    try:
+        body = create_body(kind, config, token=token)
+    except ValueError as e:
+        print(e)
+        return EXIT_REFUSED
+
+    async def go() -> int:
+        async with body:
+            print(f"body: {body.name}; waiting up to {args.wait:g} s for it to connect")
+            if not await body.wait_connected(args.wait):
+                print("face-check: the body did not connect")
+                return 1
+            if not body.supports(Capability.IMAGE):
+                print("face-check: this body cannot take stills (on the phone: grant the camera permission and open "
+                      "the Camera screen)")
+                return 1
+            print(f"face-check: one still every {1 / args.rate:g} s for {args.seconds:g} s, threshold "
+                  f"{args.threshold:.3f}; nothing is saved")
+            report = await run_face_check(body, engine, people, seconds=args.seconds, rate_hz=args.rate,
+                                          max_edge_px=args.max_edge, threshold=args.threshold)
+        for line in report.lines():
+            print(line)
+        return 0
+
+    return asyncio.run(go())
+
+
 async def _transcribe(groups: list[tuple[str, list[Any]]], config: Config) -> bool:
     """Print what the local speech model makes of each (utterance id, chunks) in `groups` (held in memory only).
     False if it could not run."""
@@ -994,6 +1056,21 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                     default=DEFAULT_MAX_EDGE_PX, help="longest edge asked for, in pixels (never enlarged)")
     cc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
+    fc = sub.add_parser("face-check", help="a development test: faces in a body's stills matched against the digiKam "
+                                           "seeds; nothing is saved, no model call")
+    fc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
+    fc.add_argument("--seconds", type=_float_in_range(1.0, FACE_CHECK_MAX_S, "--seconds"), default=60.0,
+                    help=f"how long to run, up to {FACE_CHECK_MAX_S}")
+    fc.add_argument("--rate", type=_float_in_range(0.1, CAPTURE_CHECK_RATE_HZ_MAX, "--rate"), default=0.5,
+                    help=f"stills a second, 0.1 to {CAPTURE_CHECK_RATE_HZ_MAX:g} (default one every 2 s)")
+    fc.add_argument("--max-edge", type=_int_in_range(CAPTURE_MAX_EDGE_PX_MIN, CAPTURE_MAX_EDGE_PX_MAX, "--max-edge"),
+                    default=DEFAULT_MAX_EDGE_PX, help="longest edge asked for, in pixels (never enlarged)")
+    fc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+                    help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
+    fc.add_argument("--threshold", type=_float_in_range(-1.0, 1.0, "--threshold"), default=FACE_MATCH_COSINE_MIN,
+                    help=f"cosine (max rule) below which a face is unknown; default {FACE_MATCH_COSINE_MIN}")
+    fc.add_argument("--seed-check", action="store_true",
+                    help="no camera: how tight the seed clusters are (own mean, pairwise, cross-person, leave one out)")
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -1160,6 +1237,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return tts_check(args, config)
     if args.cmd == "capture-check":
         return capture_check(args, config)
+    if args.cmd == "face-check":
+        return face_check(args, config)
     return info(config)
 
 

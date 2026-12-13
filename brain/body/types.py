@@ -49,6 +49,14 @@ class TrackingState(StrEnum):
     LOST = "lost"
 
 
+class CameraFacing(StrEnum):
+    """Which camera took a still (protocol/v0.md 4.6). FRONT faces the way the body's screen does; BACK faces
+    away from it. A FRONT still has no world tracking: no `camera_pose` and no `tracking`."""
+
+    FRONT = "front"
+    BACK = "back"
+
+
 class Capability(StrEnum):
     """What a body can do beyond the mandatory core (status, events, stop). One name per gated method."""
 
@@ -262,6 +270,8 @@ class Image:
     (a body sends no `camera_pose` while tracking is not ok, so this is the only word on it then).
     `ready_ms` is the body's own time from the request to the still being ready to send, if it says
     (card P1-01's capture-to-ready measurement); it is information, never used to decide anything.
+    `camera` is which camera took it, if the body says (a body over the link always does). A FRONT still
+    never has `camera_pose` or `tracking`: that camera has no world tracking.
     """
 
     image_id: str
@@ -274,9 +284,14 @@ class Image:
     camera_pose: Pose | None = None
     tracking: TrackingState | None = None
     ready_ms: int | None = None
+    camera: CameraFacing | None = None
 
     def __post_init__(self) -> None:
         _ident(self.image_id, "image_id")
+        if self.camera is not None:
+            object.__setattr__(self, "camera", CameraFacing(self.camera))
+            if self.camera is CameraFacing.FRONT and (self.camera_pose is not None or self.tracking is not None):
+                raise ValueError("a front-camera still carries no camera_pose and no tracking")
         if self.encoding not in IMAGE_MEDIA_TYPES:
             raise ValueError(f"image encoding must be one of {sorted(IMAGE_MEDIA_TYPES)}, got {self.encoding!r:.40}")
         _int(self.width_px, "width_px", low=1, high=WIRE_IMAGE_EDGE_MAX_PX)
@@ -299,7 +314,8 @@ class Image:
              "height_px": self.height_px, "byte_length": len(self.data), "t_us": self.t_us,
              "t_body_us": self.t_body_us,
              "camera_pose": None if self.camera_pose is None else self.camera_pose.to_json(),
-             "tracking": None if self.tracking is None else self.tracking.value, "ready_ms": self.ready_ms}
+             "tracking": None if self.tracking is None else self.tracking.value, "ready_ms": self.ready_ms,
+             "camera": None if self.camera is None else self.camera.value}
         if include_data:
             d["data_b64"] = base64.b64encode(self.data).decode("ascii")
         return d
@@ -309,7 +325,8 @@ class Image:
         pose = d.get("camera_pose")
         return cls(d["image_id"], d["encoding"], d["width_px"], d["height_px"],
                    base64.b64decode(d.get("data_b64", ""), validate=True), d["t_us"], d.get("t_body_us"),
-                   None if pose is None else Pose.from_json(pose), d.get("tracking"), d.get("ready_ms"))
+                   None if pose is None else Pose.from_json(pose), d.get("tracking"), d.get("ready_ms"),
+                   d.get("camera"))
 
 
 @dataclass(frozen=True)

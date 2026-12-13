@@ -10,6 +10,7 @@ import pytest
 
 from brain import __main__ as cli
 from brain.body.sim import SimBody
+from brain.body.types import CameraFacing
 from brain.limits import (CAPTURE_CHECK_MAX_S, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_READY_P50_MAX_MS,
                           CAPTURE_READY_P95_MAX_MS, CAPTURE_TIMEOUT_S)
 from brain.vision.capturecheck import CaptureReport, percentile, run_capture_check
@@ -29,6 +30,11 @@ def test_the_body_apps_capture_limits_match_the_plan_and_the_brain():
     assert 1000 / kotlin_const("CAPTURE_MIN_INTERVAL_MS") == CAPTURE_CHECK_RATE_HZ_MAX == 2.0  # 2 Hz, on the phone
     assert kotlin_const("CAPTURE_JPEG_QUALITY") == 80  # plan P1-01 step 3
     assert kotlin_const("CAPTURE_TIMEOUT_MS") < CAPTURE_TIMEOUT_S * 1000  # the body gives up before the brain does
+
+
+def test_the_default_camera_is_one_named_constant_with_a_valid_value():
+    m = re.search(r'const val CAMERA_DEFAULT_FACING = "([a-z]+)"', KOTLIN.read_text(encoding="utf-8"))
+    assert m and m.group(1) in {c.value for c in CameraFacing}
 
 
 def test_percentile_is_nearest_rank():
@@ -111,3 +117,42 @@ def test_the_cli_runs_on_the_sim_body_and_refuses_out_of_range_flags(tmp_path, c
     out = capsys.readouterr().out
     assert "capture-check: ok" in out and "nothing is saved" in out
     assert not any(tmp_path.rglob("*.png")) and not any(tmp_path.rglob("*.jpg"))  # no still was written
+
+
+def test_front_stills_skip_the_tracking_criterion_but_not_the_others():
+    front = CaptureReport(asked=3, received=3, ready_ms=[90.0, 100.0, 120.0])
+    front.cameras["front"] = 3  # no tracking counted: front stills have none
+    assert front.ok, front.problems()
+    assert any(line == "camera: front 3" for line in front.lines())
+    assert not dataclasses.replace(front, asked=4).ok  # a capture with no still still fails
+    assert not dataclasses.replace(front, ready_ms=[float(CAPTURE_READY_P95_MAX_MS)] * 3).ok  # latency still checked
+    mixed = dataclasses.replace(front, asked=4, received=4)
+    mixed.cameras = front.cameras.copy()
+    mixed.cameras["back"] = 1
+    mixed.tracking["lost"] = 1  # a back still taken while tracking was lost is still a problem
+    assert not mixed.ok and "back-camera" in " ".join(mixed.problems())
+
+
+@pytest.mark.parametrize("camera", ["front", "back"])
+def test_a_short_run_on_the_sim_body_with_either_camera(camera):
+    async def go():
+        async with SimBody(camera=camera) as body:
+            report = await run_capture_check(body, seconds=1.2, rate_hz=CAPTURE_CHECK_RATE_HZ_MAX, max_edge_px=160,
+                                             out=lambda line: None)
+        assert report.received == report.asked >= 2 and report.cameras[camera] == report.received
+        assert report.ok, report.problems()
+        if camera == "front":
+            assert not report.tracking and not report.tracking_changes
+        else:
+            assert report.tracking["ok"] == report.received
+
+    run(go())
+
+
+def test_a_front_run_over_the_link_passes_without_tracking():
+    async def go(body, client):
+        report = await run_capture_check(body, seconds=1.1, rate_hz=CAPTURE_CHECK_RATE_HZ_MAX, max_edge_px=640)
+        assert report.received == report.asked >= 2 and report.cameras["front"] == report.received
+        assert not report.tracking and report.ok, report.problems()
+
+    run(with_camera(go, image_answer(camera="front", pose=False, tracking=None, ready_ms=60)))

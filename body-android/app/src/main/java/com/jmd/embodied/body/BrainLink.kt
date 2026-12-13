@@ -883,13 +883,8 @@ object BrainLink {
                 sendError(Protocol.ProtocolException(r.code, r.reason, replyTo = id))
             }
             is CameraHub.Result.Still -> {
-                val payload = JSONObject().put("encoding", "jpeg").put("width", r.width).put("height", r.height)
-                    .put("byte_length", r.jpeg.size).put("tracking", r.tracking).put("ready_ms", r.readyMs)
-                r.pose?.let { p ->
-                    payload.put("pose", JSONObject().put("frame_id", r.frameId)
-                        .put("position_m", JSONArray(listOf(p[0].toDouble(), p[1].toDouble(), p[2].toDouble())))
-                        .put("orientation_xyzw", JSONArray(listOf(p[3].toDouble(), p[4].toDouble(), p[5].toDouble(), p[6].toDouble()))))
-                }
+                val payload = CaptureMath.imagePayload(r.facing, r.width, r.height, r.jpeg.size, r.tracking, r.pose,
+                    r.frameId, r.readyMs)
                 val myGen = gen
                 sendBulk("image", payload, r.jpeg, replyTo = id, ts = r.tsUs, onDropped = {
                     // Dropped under backpressure before it was sent: say so, so the brain does not wait for it.
@@ -899,7 +894,7 @@ object BrainLink {
                         }
                     }
                 })
-                Log.d(TAG, "still for capture_image $id: ${r.width}x${r.height}, ${r.jpeg.size} bytes, ${r.readyMs} ms, tracking ${r.tracking}")
+                Log.d(TAG, "still for capture_image $id: ${r.width}x${r.height}, ${r.jpeg.size} bytes, ${r.readyMs} ms, ${r.facing.wire} camera, tracking ${r.tracking ?: "none"}")
             }
         }
     }

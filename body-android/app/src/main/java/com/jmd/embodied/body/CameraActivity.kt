@@ -16,11 +16,16 @@ import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
 import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Toast
 import android.widget.TextView
+import com.google.ar.core.CameraConfig
 import com.google.ar.core.Config
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
@@ -32,12 +37,16 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.EnumSet
 import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * The Camera screen (card P1-01): an ARCore session with its camera preview. While it is open, the brain's
+ * The Camera screen (card P1-01): an ARCore session with its camera preview, on the front or the back camera (a
+ * switch at the bottom; Limits.CAMERA_DEFAULT_FACING at first, then the last choice). A front still is turned
+ * upright with the front lens's own rule but never mirrored (the preview may look mirrored; the still is what the
+ * sensor saw), and carries no pose or tracking state (no world tracking on the front camera). While it is open, the brain's
  * `capture_image` commands are answered from the next camera frame (CameraHub): the CPU image is copied and closed
  * at once on the GL thread, then turned upright, shrunk to the size asked for (never enlarged), encoded as a JPEG
  * at quality 80 and stripped of metadata on a background thread. The still carries the camera pose (only while
@@ -47,11 +56,17 @@ import javax.microedition.khronos.opengles.GL10
  * tracking state and changes, stills sent, refusals, and camera images acquired and closed (they must match).
  * The activity handles rotation itself (no restart), so turning the phone never interrupts tracking.
  */
-class CameraActivity : Activity(), GLSurfaceView.Renderer {
+class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
     private lateinit var surface: GLSurfaceView
     private lateinit var info: TextView
-    private var session: Session? = null
-    private var sensorOrientation = 90
+    private lateinit var switchButton: Button
+    @Volatile private var session: Session? = null
+    /** The camera chosen with the switch (remembered across launches; Limits.CAMERA_DEFAULT_FACING at first). */
+    private var facing = CameraFacing.fromStored(null)
+    /** The camera of the running [session] (read on the GL thread). */
+    @Volatile private var sessionFacing = CameraFacing.BACK
+    private var resumed = false
+    @Volatile private var sensorOrientation = 90
     @Volatile private var deviceOrientation = 0
     private var orientationListener: OrientationEventListener? = null
     private val background = Background()
@@ -61,6 +76,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
     private var viewH = 0
     private var geometryDirty = true
     private var problem = ""
+    private var wasConnected = false
 
     // ---- frame statistics (GL thread; read for display) ----
     @Volatile private var frames = 0L
@@ -89,10 +105,33 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
             setPadding(24, 24, 24, 24)
             text = "Camera: starting"
         }
+        facing = CameraFacing.fromStored(getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_FACING, null))
+        CameraHub.facing = facing
+        switchButton = Button(this).apply {
+            textSize = 18f
+            setOnClickListener { switchCamera() }
+        }
+        showSwitchLabel()
+        // Closing the screen stops the camera (onPause answers a pending capture `busy`, onDestroy closes the session).
+        val stopButton = Button(this).apply {
+            textSize = 18f
+            text = "Stop camera"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(190, 30, 30))
+            setOnClickListener { finish() }
+        }
         setContentView(FrameLayout(this).apply {
             addView(surface)
             addView(info, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            addView(LinearLayout(this@CameraActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(switchButton)
+                addView(stopButton)
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 48 })
         })
+        wasConnected = BrainLink.state == BrainLink.State.CONNECTED
+        BrainLink.addListener(this)
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(degrees: Int) {
                 deviceOrientation = CaptureMath.roundOrientation(degrees, deviceOrientation)
@@ -116,14 +155,21 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        startCamera()
+    }
+
+    /** Create (if needed) and resume the session of the chosen camera, then let captures in. */
+    private fun startCamera() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
-        val s = session ?: createSession() ?: return
+        val s = session ?: createSession(facing) ?: return
         try {
             s.resume()
         } catch (e: Exception) {
-            showProblem("the camera could not start: ${e.javaClass.simpleName}")
+            showProblem("the ${facing.wire} camera could not start: ${e.javaClass.simpleName}")
             return
         }
+        problem = ""
         surface.onResume()
         orientationListener?.enable()
         geometryDirty = true
@@ -132,18 +178,69 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         CameraHub.setOpen(false)
         orientationListener?.disable()
         surface.onPause()
         session?.pause()
     }
 
+    override fun onState(state: BrainLink.State, detail: String) {
+        val now = state == BrainLink.State.CONNECTED
+        val close = CameraLinkRule.shouldClose(wasConnected, now)
+        wasConnected = now
+        if (close) runOnUiThread {
+            if (isFinishing) return@runOnUiThread
+            Toast.makeText(applicationContext, "camera stopped: the laptop disconnected", Toast.LENGTH_LONG).show()
+            finish()  // same path as the back button: onPause answers a pending capture `busy`
+        }
+    }
+
+    override fun onLog(line: String) {}
+
     override fun onDestroy() {
+        BrainLink.removeListener(this)
         super.onDestroy()
         CameraHub.setOpen(false)
+        closeSession()
+        encoder.shutdown()
+    }
+
+    private fun closeSession() {
         session?.let { s -> runCatching { s.close() } }
         session = null
-        encoder.shutdown()
+    }
+
+    /**
+     * The switch: stop captures (a pending one is answered `busy`), stop the GL thread (GLSurfaceView.onPause
+     * returns once it has paused, so no frame is in Session.update), close the old session, then start the other
+     * camera. Only one session exists at a time; the 2 Hz and one-at-a-time rules live in CameraHub, untouched.
+     */
+    private fun switchCamera() {
+        facing = facing.other()
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_FACING, facing.wire).apply()
+        CameraHub.facing = facing
+        showSwitchLabel()
+        CameraHub.setOpen(false)
+        surface.onPause()
+        session?.let { s -> runCatching { s.pause() } }
+        closeSession()
+        resetStats()
+        log("switched to the ${facing.wire} camera")
+        if (resumed) startCamera()
+    }
+
+    private fun showSwitchLabel() {
+        switchButton.text = "Using ${facing.wire} camera: switch to ${facing.other().wire}"
+    }
+
+    private fun resetStats() {  // the GL thread is paused while this runs
+        frames = 0L
+        longGaps = 0L
+        trackingChanges = 0L
+        tracking = "none"
+        lastFrameNs = 0L
+        gaps.clear()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -151,21 +248,41 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
         geometryDirty = true  // the display turned; the session keeps running
     }
 
-    private fun createSession(): Session? = try {
-        Session(this).also { s ->
+    /**
+     * An ARCore session on [which] camera. The front one (Session.Feature.FRONT_CAMERA) gives camera images and a
+     * preview but no world tracking, so its stills carry no pose or tracking; it supports no plane finding or
+     * light estimation, so both are off. The same GL preview and CPU-image path serve both cameras.
+     */
+    private fun createSession(which: CameraFacing): Session? {
+        var s: Session? = null
+        return try {
+            s = if (which == CameraFacing.FRONT) Session(this, EnumSet.of(Session.Feature.FRONT_CAMERA)) else Session(this)
             val config = Config(s)
             config.updateMode = Config.UpdateMode.BLOCKING
-            config.focusMode = Config.FocusMode.AUTO
+            if (which == CameraFacing.FRONT) {
+                config.planeFindingMode = Config.PlaneFindingMode.DISABLED
+                config.lightEstimationMode = Config.LightEstimationMode.DISABLED
+                config.focusMode = Config.FocusMode.FIXED
+            } else {
+                config.focusMode = Config.FocusMode.AUTO
+            }
             s.configure(config)
+            val actual = if (s.cameraConfig.facingDirection == CameraConfig.FacingDirection.FRONT) CameraFacing.FRONT else CameraFacing.BACK
+            if (actual != which) throw IllegalStateException("asked for the ${which.wire} camera, ARCore opened the ${actual.wire}")
             frameId = "arcore-${System.currentTimeMillis() / 1000}"  // a new session is a new world frame
             sensorOrientation = sensorOrientationOf(s.cameraConfig.cameraId)
+            sessionFacing = which
             val size = s.cameraConfig.imageSize
-            log("ARCore session: CPU image ${size.width}x${size.height}, sensor orientation $sensorOrientation, frame $frameId")
+            log("ARCore ${which.wire} session: CPU image ${size.width}x${size.height}, sensor orientation $sensorOrientation" +
+                (if (which.hasPose) ", frame $frameId" else ", no world tracking"))
             session = s
+            s
+        } catch (e: Exception) {
+            s?.let { runCatching { it.close() } }
+            showProblem("ARCore ${which.wire} camera session failed: ${e.javaClass.simpleName}: ${e.message}" +
+                " (use the switch for the other camera)")
+            null
         }
-    } catch (e: Exception) {
-        showProblem("ARCore session failed: ${e.javaClass.simpleName}: ${e.message}")
-        null
     }
 
     private fun sensorOrientationOf(cameraId: String): Int = try {
@@ -228,7 +345,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
         }
         lastFrameNs = ts
         frames++
-        val state = CaptureMath.trackingName(frame.camera.trackingState.name)
+        val state = if (sessionFacing.hasPose) CaptureMath.trackingName(frame.camera.trackingState.name) else "none (front camera)"
         if (state != tracking) {
             if (tracking != "none") trackingChanges++
             tracking = state
@@ -238,9 +355,11 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
     /** On the GL thread: copy the camera image of this frame and close it at once; encode elsewhere. */
     private fun capture(frame: Frame, request: CameraHub.Request) {
         val camera = frame.camera
-        val trackingNow = CaptureMath.trackingName(camera.trackingState.name)
-        val rotation = CaptureMath.rotationDegrees(sensorOrientation, deviceOrientation)
-        val pose: FloatArray? = if (camera.trackingState == TrackingState.TRACKING) {
+        val which = sessionFacing
+        // A front session has no world tracking: no tracking state and no pose are sent (protocol/v0.md 4.6).
+        val trackingNow = if (which.hasPose) CaptureMath.trackingName(camera.trackingState.name) else null
+        val rotation = CaptureMath.rotationDegrees(sensorOrientation, deviceOrientation, which)
+        val pose: FloatArray? = if (which.hasPose && camera.trackingState == TrackingState.TRACKING) {
             val q = CaptureMath.zRotation(rotation)
             val p = camera.pose.compose(Pose.makeRotation(q[0], q[1], q[2], q[3]))
             floatArrayOf(p.tx(), p.ty(), p.tz(), p.qx(), p.qy(), p.qz(), p.qw())
@@ -271,7 +390,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
                 YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), Limits.CAPTURE_JPEG_QUALITY, out)
                 val jpeg = JpegClean.strip(out.toByteArray())
                 val ready = (SystemClock.elapsedRealtime() - request.receivedMs).coerceIn(0, Limits.CAPTURE_READY_MS_MAX.toLong())
-                CameraHub.Result.Still(request, jpeg, w, h, tsUs, pose, id, trackingNow, ready.toInt())
+                CameraHub.Result.Still(request, jpeg, w, h, tsUs, pose, id, trackingNow, ready.toInt(), which)
             } catch (e: Exception) {
                 CameraHub.Result.Failed(request, "the still could not be made: ${e.javaClass.simpleName}", "internal")
             }
@@ -290,7 +409,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
         val now = SystemClock.elapsedRealtime()
         if (now - lastShownMs < 500) return
         lastShownMs = now
-        val text = "Camera ${if (CameraHub.open) "running" else "stopped"}; tracking $tracking ($trackingChanges changes)\n" +
+        val text = "Camera ${sessionFacing.wire} ${if (CameraHub.open) "running" else "stopped"}; tracking $tracking ($trackingChanges changes)\n" +
             "frames $frames, long gaps $longGaps\n" +
             "stills ${CameraHub.stills}, refused ${CameraHub.refused}, failed ${CameraHub.failed}; " +
             "images acquired ${CameraHub.acquired}, closed ${CameraHub.closed}" +
@@ -382,5 +501,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer {
     companion object {
         const val TAG = "EmbodiedCamera"
         private const val REQUEST_CAMERA = 7
+        private const val PREFS = "camera"
+        private const val PREF_FACING = "facing"
     }
 }

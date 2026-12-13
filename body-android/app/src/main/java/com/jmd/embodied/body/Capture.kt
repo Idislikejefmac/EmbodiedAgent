@@ -11,17 +11,42 @@ import kotlin.math.sin
  * never enlarge), the YUV-to-NV21 copy that rotates and shrinks in one pass, and the JPEG metadata strip.
  * The Android parts (ARCore, the preview, the JPEG encoder) are in CameraActivity and CameraHub.
  */
+/**
+ * Which camera takes the stills: [wire] is the image message's `camera` value (protocol/v0.md section 4.6).
+ * FRONT faces the same way as the screen (Android's LENS_FACING_FRONT); BACK faces away from it. Only a BACK
+ * still has world tracking and a pose (ARCore tracks the world only with the back camera).
+ */
+enum class CameraFacing(val wire: String) {
+    FRONT("front"),
+    BACK("back");
+
+    val hasPose: Boolean get() = this == BACK
+
+    fun other(): CameraFacing = if (this == FRONT) BACK else FRONT
+
+    companion object {
+        /** The stored choice (a [wire] value), or [Limits.CAMERA_DEFAULT_FACING] when nothing (or nonsense) is stored. */
+        fun fromStored(value: String?): CameraFacing =
+            entries.firstOrNull { it.wire == value } ?: fromWire(Limits.CAMERA_DEFAULT_FACING)
+
+        private fun fromWire(value: String): CameraFacing = entries.first { it.wire == value }
+    }
+}
+
 object CaptureMath {
     /** OrientationEventListener degrees (0 to 359, or -1 when flat) to 0, 90, 180 or 270; -1 keeps [previous]. */
     fun roundOrientation(degrees: Int, previous: Int): Int =
         if (degrees < 0) previous else ((degrees + 45) / 90 % 4) * 90
 
     /**
-     * Clockwise rotation, in degrees, that makes a back camera's sensor image upright for the way the device is
-     * held ([deviceOrientation] from [roundOrientation]); the Camera2 rule for a back-facing camera.
+     * Clockwise rotation, in degrees, that makes the sensor image upright for the way the device is held
+     * ([deviceOrientation] from [roundOrientation]); the Camera2 JPEG_ORIENTATION rule. A front lens turns the
+     * other way as the device turns. Only rotation: a front still is NOT mirrored (it is what the sensor saw).
      */
-    fun rotationDegrees(sensorOrientation: Int, deviceOrientation: Int): Int =
-        ((sensorOrientation + deviceOrientation) % 360 + 360) % 360
+    fun rotationDegrees(sensorOrientation: Int, deviceOrientation: Int, facing: CameraFacing = CameraFacing.BACK): Int {
+        val device = if (facing == CameraFacing.FRONT) -deviceOrientation else deviceOrientation
+        return ((sensorOrientation + device) % 360 + 360) % 360
+    }
 
     /**
      * Width and height of the still sent: the native image turned by [rotation], then shrunk so its longer edge is
@@ -60,6 +85,27 @@ object CaptureMath {
         "TRACKING" -> "ok"
         "PAUSED" -> "limited"
         else -> "lost"
+    }
+
+    /**
+     * The `image` payload (protocol/v0.md section 4.6). A back still carries `tracking`, and `pose` only when
+     * tracking is ok; a front still carries neither (the schema refuses them), whatever is passed in.
+     * [pose] is x, y, z, qx, qy, qz, qw.
+     */
+    fun imagePayload(facing: CameraFacing, width: Int, height: Int, byteLength: Int, tracking: String?,
+                     pose: FloatArray?, frameId: String, readyMs: Int): org.json.JSONObject {
+        val payload = org.json.JSONObject().put("encoding", "jpeg").put("width", width).put("height", height)
+            .put("byte_length", byteLength).put("camera", facing.wire).put("ready_ms", readyMs)
+        if (!facing.hasPose) return payload
+        val state = tracking ?: "lost"
+        payload.put("tracking", state)
+        if (pose != null && state == "ok") {
+            payload.put("pose", org.json.JSONObject().put("frame_id", frameId)
+                .put("position_m", org.json.JSONArray(listOf(pose[0].toDouble(), pose[1].toDouble(), pose[2].toDouble())))
+                .put("orientation_xyzw", org.json.JSONArray(listOf(pose[3].toDouble(), pose[4].toDouble(),
+                    pose[5].toDouble(), pose[6].toDouble()))))
+        }
+        return payload
     }
 }
 
@@ -172,4 +218,10 @@ object JpegClean {
     }
 
     private fun u8(b: ByteArray, i: Int): Int = b[i].toInt() and 0xFF
+}
+
+/** When the Camera screen closes itself because the link to the laptop went away. */
+object CameraLinkRule {
+    /** True only for a change from connected to not connected. Opening the screen while not connected is fine. */
+    fun shouldClose(wasConnected: Boolean, nowConnected: Boolean): Boolean = wasConnected && !nowConnected
 }
