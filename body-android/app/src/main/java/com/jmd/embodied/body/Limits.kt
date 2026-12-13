@@ -32,4 +32,18 @@ object Limits {
     const val SPEECH_BASE_MS = 15_000L
     const val SPEECH_PER_CHAR_MS = 100L
     const val SPEECH_MAX_MS = 120_000L
+
+    /** Camera stills (card P1-01; DEC-054). A capture may start at most once per this (2 Hz, enforced here on the
+     * body); a command that comes sooner is answered `busy`. brain/limits.py CAPTURE_CHECK_RATE_HZ_MAX matches. */
+    const val CAPTURE_MIN_INTERVAL_MS = 500L
+    /** JPEG quality of a still (plan P1-01 step 3). */
+    const val CAPTURE_JPEG_QUALITY = 80
+    /** A capture that has produced no JPEG this long after the command is given up (`busy`, "no camera frame");
+     * the brain waits 5 s (CAPTURE_TIMEOUT_S), so the body always answers first. */
+    const val CAPTURE_TIMEOUT_MS = 3_000L
+    /** The largest `image.ready_ms` the schema accepts; a longer time is reported as this. */
+    const val CAPTURE_READY_MS_MAX = 60_000
+    /** Preview frames whose gap from the previous one is over this many times the running median count as a
+     * long gap (doc 20 T-P1-01-010: at most 1.5 x the median interval). */
+    const val PREVIEW_GAP_FACTOR = 1.5
 }

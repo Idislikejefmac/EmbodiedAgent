@@ -131,6 +131,7 @@ old turns and pictures upsets the API's history check is unconfirmed (check at G
 | `docs/stt.md` | Local speech to text | Voice work |
 | `docs/vad.md` | Voice activity, utterance segmenter, Silero model fetch | Voice work |
 | `docs/tts.md` | Replies spoken a sentence at a time, cancel, playback timing, `tts-check` | Voice work |
+| `docs/faces.md` | Face models (YuNet, SFace): fetch command, pins, OpenCV | Face work |
 | `docs/profiles.md` | Per-person setups | Profile work |
 | `docs/cost-estimate.md`, `API-KEY-SETUP.md` | Cost model, caps, API key | Spend and keys |
 | `docs/migration.md` | Moving off this laptop | Migration |

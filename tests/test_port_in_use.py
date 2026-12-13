@@ -39,7 +39,7 @@ def test_the_server_says_the_port_is_in_use_with_a_plain_message(held_port):
     assert f"127.0.0.1:{held_port} is already in use" in str(e.value) and "\n" not in str(e.value)
 
 
-@pytest.mark.parametrize("command", ["mic-check", "tts-check", "body-check", "chat"])
+@pytest.mark.parametrize("command", ["mic-check", "tts-check", "body-check", "chat", "capture-check"])
 def test_each_command_with_a_link_body_ends_with_one_line_and_exit_code_2(command, held_port, tmp_path, monkeypatch,
                                                                          capsys):
     import brain.body
@@ -50,9 +50,10 @@ def test_each_command_with_a_link_body_ends_with_one_line_and_exit_code_2(comman
     crashed = []
     monkeypatch.setattr(cli, "_crashed", lambda e: crashed.append(e) or cli.EXIT_CRASH)
     args = argparse.Namespace(body="phone", seconds=1.0, wait=0.0, transcribe=False, segment=None, echo=False,
-                              reply=False, tries=0, listen=False, as_app=False, quiet=True, live=False)
+                              reply=False, tries=0, listen=False, as_app=False, quiet=True, live=False, rate=1.0,
+                              max_edge=640)
     run = {"mic-check": cli.mic_check, "tts-check": cli.tts_check, "body-check": cli.body_check,
-           "chat": cli.chat}[command]
+           "chat": cli.chat, "capture-check": cli.capture_check}[command]
     cli._run["command"] = command
     try:
         code = cli._barrier(lambda: run(args, cfg))

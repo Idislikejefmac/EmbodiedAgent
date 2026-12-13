@@ -1,4 +1,5 @@
-"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check].
+"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check|
+capture-check].
 
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
@@ -32,6 +33,10 @@ mic-check: listen to a body's microphone for some seconds (--body sim or phone):
 tts-check: streamed speech on a body (--body sim or phone), no model call: one three-sentence reply, then --tries
     cancels; prints first audio, the gaps between sentences and the time from each cancel to silence (docs/tts.md).
     With --listen it also counts the utterances the body's microphone picks up while it speaks (self-triggers).
+capture-check: card P1-01's camera run (--body sim or phone): one still every 1/--rate seconds for --seconds (the
+    card: 300 at 1 Hz); prints stills received, busy and failed captures, the body's capture-to-ready median and p95,
+    the round trip, and the tracking state at each capture. Each still is measured and dropped: nothing is saved
+    and no picture goes anywhere.
 
 If the brain's port (config [network]) is already taken, a command that listens on it (serve, and every command
 with --body phone) prints one line and exits with code 2.
@@ -61,7 +66,8 @@ from typing import TYPE_CHECKING, Any
 from . import __version__, obs
 from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
-from .limits import (BODY_CHECK_WAIT_MAX_S, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
+from .limits import (BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
+                     CAPTURE_MAX_EDGE_PX_MIN, DEFAULT_MAX_EDGE_PX, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
                      UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
                      LOG_FILE_MAX_BYTES, PORT_MAX, PORT_MIN)
 from .logsafe import CapRecordSize
@@ -762,6 +768,49 @@ def tts_check(args: argparse.Namespace, config: Config) -> int:
     return asyncio.run(go())
 
 
+def capture_check(args: argparse.Namespace, config: Config) -> int:
+    """`capture-check [--body sim|phone] [--seconds N] [--rate HZ]`: card P1-01's acceptance run
+    (brain/vision/capturecheck.py). Stills are measured in memory and dropped; nothing is written."""
+    from .body import Capability, create_body
+    from .vision.capturecheck import run_capture_check
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s", stream=sys.stdout)
+    kind = args.body or config.body.kind
+    token = None
+    if kind == "phone":
+        token, problem = load_token(config)
+        if token is None:
+            print(problem)
+            return EXIT_REFUSED
+    try:
+        body = create_body(kind, config, token=token)
+    except ValueError as e:
+        print(e)
+        return EXIT_REFUSED
+
+    async def go() -> int:
+        async with body:
+            print(f"body: {body.name}; waiting up to {args.wait:g} s for it to connect")
+            if not await body.wait_connected(args.wait):
+                print("capture-check: the body did not connect")
+                return 1
+            if not body.supports(Capability.IMAGE):
+                print("capture-check: this body cannot take stills (on the phone: grant the camera permission and "
+                      "open the Camera screen; the app offers the camera only where its tracking is supported)")
+                return 1
+            print(f"capture-check: one still every {1 / args.rate:g} s for {args.seconds:g} s, longer edge at most "
+                  f"{args.max_edge} px; nothing is saved")
+            report = await run_capture_check(body, seconds=args.seconds, rate_hz=args.rate, max_edge_px=args.max_edge)
+        for line in report.lines():
+            print(line)
+        for problem in report.problems():
+            print(f"PROBLEM: {problem}")
+        print(f"capture-check: {'ok' if report.ok else 'PROBLEM'}")
+        return 0 if report.ok else 1
+
+    return asyncio.run(go())
+
+
 async def _transcribe(groups: list[tuple[str, list[Any]]], config: Config) -> bool:
     """Print what the local speech model makes of each (utterance id, chunks) in `groups` (held in memory only).
     False if it could not run."""
@@ -934,6 +983,17 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     tc.add_argument("--listen", action="store_true",
                     help="also listen to the body's microphone (hands-free segmenter) and count the utterances it "
                          "emits while the body speaks, with nobody talking: self-triggers (card P2-07 step 1)")
+    cc = sub.add_parser("capture-check", help="camera stills from a body: rate, capture-to-ready time, tracking; "
+                                              "nothing is saved")
+    cc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
+    cc.add_argument("--seconds", type=_float_in_range(1.0, CAPTURE_CHECK_MAX_S, "--seconds"), default=60.0,
+                    help=f"how long to capture, up to {CAPTURE_CHECK_MAX_S} (300 is the card's acceptance run)")
+    cc.add_argument("--rate", type=_float_in_range(0.1, CAPTURE_CHECK_RATE_HZ_MAX, "--rate"), default=1.0,
+                    help=f"stills a second, 0.1 to {CAPTURE_CHECK_RATE_HZ_MAX:g} (the card: 1)")
+    cc.add_argument("--max-edge", type=_int_in_range(CAPTURE_MAX_EDGE_PX_MIN, CAPTURE_MAX_EDGE_PX_MAX, "--max-edge"),
+                    default=DEFAULT_MAX_EDGE_PX, help="longest edge asked for, in pixels (never enlarged)")
+    cc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+                    help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -1098,6 +1158,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return mic_check(args, config)
     if args.cmd == "tts-check":
         return tts_check(args, config)
+    if args.cmd == "capture-check":
+        return capture_check(args, config)
     return info(config)
 
 

@@ -603,6 +603,18 @@
         },
         "pose": {
           "$ref": "#/$defs/pose_body"
+        },
+        "tracking": {
+          "enum": [
+            "ok",
+            "limited",
+            "lost"
+          ]
+        },
+        "ready_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
         }
       }
     },

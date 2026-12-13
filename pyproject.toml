@@ -29,6 +29,11 @@ stt = [
     "av==19.0.2",
     "numpy==2.5.4",
 ]
+# Face detection and recognition (docs/faces.md): OpenCV only runs the YuNet and SFace models fetched by
+# tools/fetch_face_models.py. Headless: no GUI. Added 13 Dec 2026 with Jeff's go.
+vision = [
+    "opencv-python-headless==5.1.0.95",
+]
 # The CUDA 12 libraries for the GPU path (about 1.6 GB of downloads; Windows needs NVIDIA driver 525 or newer). Installed 15 Nov 2026.
 # `pip install -e ".[stt,stt-gpu]"`. The engine finds their DLLs by itself (brain/voice/stt.py register_cuda_dlls).
 stt-gpu = [
@@ -58,8 +63,8 @@ markers = [
 # Run with:  python -m mypy   (checks the packages below in strict mode; tests/test_typing.py runs it too)
 python_version = "3.13"
 strict = true
-files = ["brain/body", "brain/agent", "brain/obs", "brain/voice", "brain/config.py", "brain/profiles.py", "brain/egress.py", "brain/limits.py", "brain/logsafe.py", "brain/chat.py",
-         "brain/transport", "brain/__main__.py", "tools/chaos", "tools/migrate.py", "tools/lint.py", "tools/fetch_stt_model.py", "tools/fetch_vad_model.py", "tests/fakes/stt.py"]
+files = ["brain/body", "brain/agent", "brain/obs", "brain/voice", "brain/vision", "brain/config.py", "brain/profiles.py", "brain/egress.py", "brain/limits.py", "brain/logsafe.py", "brain/chat.py",
+         "brain/transport", "brain/__main__.py", "tools/chaos", "tools/migrate.py", "tools/lint.py", "tools/fetch_stt_model.py", "tools/fetch_vad_model.py", "tools/digikam_extract.py", "tests/fakes/stt.py"]
 explicit_package_bases = true  # tools/ has no __init__.py
 follow_imports = "silent"  # tools/trace.py is imported but not yet checked (H-13 list below)
 
@@ -78,5 +83,5 @@ ignore_missing_imports = true
 # tools/fetch_stt_model.py);
 # they are not followed here: their own types are not what is checked.
 [[tool.mypy.overrides]]
-module = ["faster_whisper", "faster_whisper.*", "ctranslate2", "ctranslate2.*", "huggingface_hub", "huggingface_hub.*", "numpy", "numpy.*", "onnxruntime", "onnxruntime.*"]
+module = ["faster_whisper", "faster_whisper.*", "ctranslate2", "ctranslate2.*", "huggingface_hub", "huggingface_hub.*", "numpy", "numpy.*", "onnxruntime", "onnxruntime.*", "cv2", "cv2.*"]
 ignore_missing_imports = true

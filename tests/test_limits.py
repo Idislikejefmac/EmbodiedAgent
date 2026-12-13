@@ -161,6 +161,7 @@ KOTLIN_PINS = [  # (limit, Kotlin file, Kotlin name, Kotlin value per unit of th
     ("ECHO_TEST_MAX_COUNT", "BrainLink.kt", "MAX_ECHO_COUNT", 1),
     ("ECHO_TEST_MAX_BYTES", "BrainLink.kt", "MAX_ECHO_BYTES", 1),
     ("CLOCK_MAX_FIT_PPM", "ClockOffset.kt", "MAX_FIT_PPM", 1),
+    ("CAPTURE_READY_MS_MAX", "Limits.kt", "CAPTURE_READY_MS_MAX", 1),
 ]
 
 
@@ -198,6 +199,7 @@ def test_spec_states_the_limits(text):
 def test_schema_states_the_limits():
     s = p.schema()["$defs"]
     assert s["image"]["properties"]["width"]["maximum"] == L.WIRE_IMAGE_EDGE_MAX_PX
+    assert s["image"]["properties"]["ready_ms"]["maximum"] == L.CAPTURE_READY_MS_MAX
     assert s["image"]["properties"]["height"]["maximum"] == L.WIRE_IMAGE_EDGE_MAX_PX
     assert s["image"]["properties"]["byte_length"]["maximum"] == L.MAX_BINARY_BYTES
     rate = s["pcm"]["properties"]["sample_rate"]

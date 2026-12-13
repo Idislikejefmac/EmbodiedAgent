@@ -569,6 +569,7 @@ def test_at_most_two_images_stay_in_context():
     async def go():
         model = FakeModel([], default=text_reply("I see it."))
         agent, body, _, _ = make(model)
+        agent.approve_picture = lambda img: True  # Jeff's per-picture approval, given (P1-02 builds the console side)
         async with body:
             for _ in range(4):
                 img = await body.capture_image()
@@ -588,9 +589,63 @@ def test_pictures_returned_by_tools_count_toward_the_two():
                            tool_reply(("capture_image", {"reason": "look"})),
                            tool_reply(("capture_image", {"reason": "look"})), text_reply("Three pictures.")])
         agent, body, _, _ = make(model)
+        agent.approve_picture = lambda img: True
         async with body:
             r = await agent.run_turn(console("take three"))
         assert r.outcome == "ok" and json.dumps(model.requests[-1].messages).count('"type": "image"') == 2
+
+    run(go())
+
+
+# ---- pictures to the model need Jeff's approval for each picture (13 Dec 2026, "look: ask me each time") -----------
+
+
+def test_no_picture_reaches_the_model_by_default():
+    async def go():
+        model = FakeModel([tool_reply(("capture_image", {"reason": "look"})), text_reply("I cannot see it.")])
+        agent, body, _, _ = make(model)
+        assert agent.approve_picture is None
+        async with body:
+            img = await body.capture_image()
+            r = await agent.run_turn(TurnInput("look", InputSource.LOCAL_CONSOLE, "look", (img,), careful=True))
+        assert r.outcome == "ok"
+        blob = json.dumps([req.messages for req in model.requests])
+        assert '"type": "image"' not in blob and "base64" not in blob
+        assert json.dumps(model.requests[-1].messages).count("is not shown to you") == 2  # the turn's and the tool's
+
+    run(go())
+
+
+def test_pictures_go_only_when_approved_one_by_one():
+    async def go():
+        model = FakeModel([tool_reply(("capture_image", {"reason": "look"})),
+                           tool_reply(("capture_image", {"reason": "look"})), text_reply("One of two.")])
+        agent, body, _, _ = make(model)
+        seen = []
+
+        def approve(img):
+            seen.append(img.image_id)
+            return len(seen) == 1  # the first picture approved, the second not
+
+        agent.approve_picture = approve
+        async with body:
+            await agent.run_turn(console("take two"))
+        blob = json.dumps(model.requests[-1].messages)
+        assert blob.count('"type": "image"') == 1 and blob.count("is not shown to you") == 1
+        assert len(seen) >= 2
+
+    run(go())
+
+
+def test_an_approval_that_fails_or_says_anything_but_true_withholds():
+    async def go():
+        for approve in (lambda img: 1 / 0, lambda img: "yes", lambda img: 1):
+            model = FakeModel([tool_reply(("capture_image", {"reason": "look"})), text_reply("ok")])
+            agent, body, _, _ = make(model)
+            agent.approve_picture = approve
+            async with body:
+                await agent.run_turn(console("look"))
+            assert '"type": "image"' not in json.dumps(model.requests[-1].messages)
 
     run(go())
 

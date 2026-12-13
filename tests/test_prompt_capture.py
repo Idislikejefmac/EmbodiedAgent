@@ -47,7 +47,8 @@ def agent_with(capture: PromptCapture, model: FakeModel) -> tuple[Agent, SimBody
     register_body_tools(registry, body)
     clock = FakeClock()
     guard = SpendGuard(CapsConfig(), load_prices(), None, now=clock.now, today=clock.today)
-    return Agent(registry, model, guard, settings=AgentSettings(), prompt=load_system_prompt(), capture=capture), body
+    return Agent(registry, model, guard, settings=AgentSettings(), prompt=load_system_prompt(), capture=capture,
+                 approve_picture=lambda img: True), body  # pictures approved: the capture of their data is under test
 
 
 def test_on_it_keeps_full_requests_and_replies_and_the_events_only_carry_a_reference(tmp_path):

@@ -9,8 +9,14 @@ Built so far (card P0-06): status (the `get_status` command), events (the `event
 speak_text (the `speak_local` message), present only when the connected body offers `speak_local` in its
 hello. Card P2-02 adds audio_in_stream (the `start_audio_in` and `stop_audio_in` commands and the `audio_in`
 message), present only when the body offers `audio_in` and both commands. Card P2-05 makes `stop(audio=True)`
-send `stop_audio_out` when the body offers it (its speech stops at once). Every other method raises
-NotYetImplemented, naming the card that builds it.
+send `stop_audio_out` when the body offers it (its speech stops at once). Card P1-01 adds capture_image (the
+`capture_image` command answered by an `image` message), present only when the body offers `image` and the
+command. Every other method raises NotYetImplemented, naming the card that builds it.
+
+Stills: every received JPEG passes the media gate (brain/vision/jpeg.py) before an `Image` is made, and leaves it
+without metadata. A still is kept in memory only, in the returned `Image`; this module never writes one to disk.
+An `image` that answers no pending capture_image (unsolicited, or late after its request timed out) is dropped
+and counted; more than UNSOLICITED_IMAGES_PER_MIN_MAX of them within a minute closes the link (DEC-054).
 
 Microphone: the body's microphone is asked to run only while at least one audio stream is open here.
 One task (`_mic_loop`) keeps the body in step with that: it sends start when the first stream opens or
@@ -22,24 +28,29 @@ by this module; it goes to the open streams and nowhere else.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
+import time
+from collections import deque
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed
 
 from .. import obs
 from ..limits import (AUDIO_IN_START_RETRY_MAX_S, AUDIO_IN_START_RETRY_S, AUDIO_IN_UNWANTED_CLOSE_AFTER,
-                      AUDIO_IN_UNWANTED_STOP_AFTER)
+                      AUDIO_IN_UNWANTED_STOP_AFTER, CAPTURE_MAX_EDGE_PX_MAX, CAPTURE_MAX_EDGE_PX_MIN, CAPTURE_TIMEOUT_S,
+                      UNSOLICITED_IMAGES_PER_MIN_MAX)
 from ..logsafe import short_items, short_repr
 from ..obs.supervisor import watch_task
 from ..transport.clock import ClockOffsetEstimator
 from ..transport.link import Link, LinkClosed, Received, RequestError
 from ..transport.protocol import CLOSE_PROTOCOL_ERROR, ProtocolError, check_timeout, now_us
 from ..transport.server import DIAGNOSTIC_EVENTS, BrainServer
-from .base import Body, BodyError, BodyTimeout, BodyUnavailable
+from ..vision.jpeg import MediaError, check_jpeg
+from .base import Body, BodyBusy, BodyError, BodyTimeout, BodyUnavailable
 from .streams import AUDIO_EVENT_EVERY, AUDIO_QUEUE, BodyStream, Fanout
 from .types import (ADAPTER_EVENT_NAMES, AudioChunk, BodyEvent, BodyStatus, Capability, ClockSync, Image, NavGoal,
-                    Pose)
+                    Pose, TrackingState)
 
 log = logging.getLogger("brain.body.link")
 
@@ -53,8 +64,13 @@ def _number(value: object, low: float, high: float) -> float | None:
 
 class LinkBody(Body):
     def __init__(self, *, token: bytes, host: str = "127.0.0.1", port: int = 8765, name: str = "link",
-                 status_timeout_s: float = 5.0, **server_options: Any):
+                 status_timeout_s: float = 5.0, capture_timeout_s: float = CAPTURE_TIMEOUT_S, **server_options: Any):
         self.status_timeout_s = check_timeout("status_timeout_s", status_timeout_s)
+        self.capture_timeout_s = check_timeout("capture_timeout_s", capture_timeout_s)
+        self._image_numbers = itertools.count(1)
+        self._unsolicited: deque[float] = deque()  # monotonic times of unsolicited images in the last minute
+        self.unsolicited_images = 0  # dropped since start (all connections)
+        self.refused_images = 0  # stills that failed the media gate since start
         self._name = name
         self._server = BrainServer(host, port, token=token, on_message=self._on_message,
                                    on_connect=self._on_connect, on_disconnect=self._on_disconnect,
@@ -104,6 +120,8 @@ class LinkBody(Body):
         commands = self._peer_commands(link)
         if "audio_in" in offered and "start_audio_in" in commands and "stop_audio_in" in commands:
             found.add(Capability.AUDIO_IN)
+        if "image" in offered and "capture_image" in commands:
+            found.add(Capability.IMAGE)
         return frozenset(found)
 
     @property
@@ -170,6 +188,7 @@ class LinkBody(Body):
         self._mic_failure = None
         self._mic_retry_s = AUDIO_IN_START_RETRY_S
         self._mic_kick()  # streams left open across a reconnect get the new body's microphone
+        self._unsolicited.clear()
 
     def _on_disconnect(self, link: Link) -> None:
         if self._link is not link:
@@ -206,6 +225,8 @@ class LinkBody(Body):
                 self._mic_ended(data)
         elif r.type == "audio_in":
             await self._on_audio(link, r)
+        elif r.type == "image":
+            await self._on_unsolicited_image(link, r)
         else:
             link.log.debug("%s id=%d: nothing in the brain consumes this yet", r.type, msg["id"])
 
@@ -284,9 +305,93 @@ class LinkBody(Body):
         self.require(Capability.POSE, not_built="pose over the link is card P4-01")
         raise AssertionError("unreachable")
 
+    # ---- camera stills (card P1-01) ------------------------------------------------------------------
+
     async def capture_image(self, *, max_edge_px: int = 640) -> Image:
-        self.require(Capability.IMAGE, not_built="stills over the link are cards P1-01 and P1-02")
-        raise AssertionError("unreachable")
+        """Send `capture_image` and wait for the `image` answering it (protocol/v0.md 4.6 and 8). The body takes
+        one still whose longer edge is at most `max_edge_px` (never enlarged), upright, without metadata. It
+        answers `busy` while a capture is pending, within its 2 Hz limit, or while its camera is not open:
+        that raises BodyBusy with the body's reason. The JPEG passes the media gate before an Image is made; the
+        Image is the only place the still is kept (in memory)."""
+        self.require(Capability.IMAGE, not_built="the body has not offered image and capture_image (card P1-01)")
+        if (not isinstance(max_edge_px, int) or isinstance(max_edge_px, bool)
+                or not CAPTURE_MAX_EDGE_PX_MIN <= max_edge_px <= CAPTURE_MAX_EDGE_PX_MAX):
+            obs.emit("validation.failed", "max_edge_px refused", parameter="max_edge_px", problem="not an integer in range")
+            raise ValueError(f"max_edge_px must be an integer from {CAPTURE_MAX_EDGE_PX_MIN} to {CAPTURE_MAX_EDGE_PX_MAX}")
+        link = self._link
+        if link is None:
+            raise BodyUnavailable("no body is connected")
+        try:
+            r = await link.request("command", {"name": "capture_image", "args": {"max_edge": max_edge_px}},
+                                   expect="image", timeout=self.capture_timeout_s, expected_errors=("busy",))
+        except (LinkClosed, ConnectionClosed):
+            raise BodyUnavailable("the link closed while capturing") from None
+        except TimeoutError:
+            obs.emit("body.request", "capture_image was not answered", body=self._name, command="capture_image",
+                     outcome="timeout")
+            raise BodyTimeout(f"the body sent no image within {self.capture_timeout_s:g} s") from None
+        except RequestError as e:
+            reason = short_repr(e.message, 200) if isinstance(e.message, str) else "no reason given"
+            obs.emit("body.request", "capture_image was refused", body=self._name, command="capture_image",
+                     outcome=f"refused ({e.code})")
+            if e.code == "busy":
+                raise BodyBusy(f"the body is busy: {reason}") from None
+            raise BodyError(f"the body refused capture_image ({e.code}): {reason}", code="refused") from None
+        return self._still(link, r, max_edge_px)
+
+    def _still(self, link: Link, r: Received, max_edge_px: int) -> Image:
+        """The Image for an `image` answering our capture_image, after the media gate. Raises BodyError."""
+        msg = r.msg
+        payload = msg["payload"]
+        width, height = payload["width"], payload["height"]
+        try:
+            if max(width, height) > max_edge_px:
+                raise MediaError(f"{width}x{height} is larger than the {max_edge_px} pixels asked for")
+            checked = check_jpeg(r.data or b"", width=width, height=height)
+            tracking = payload.get("tracking")
+            pose_json = payload.get("pose")
+            t_us = self._brain_time(msg["ts_body"], r.rx_us)
+            pose = None
+            if isinstance(pose_json, dict):
+                # A body sends a pose only while tracking is ok (protocol/v0.md 4.6); with no word on tracking,
+                # a pose it did send is taken as ok.
+                pose = Pose(pose_json["frame_id"], pose_json["position_m"], pose_json["orientation_xyzw"],
+                            TrackingState(tracking or "ok"), t_us, msg["ts_body"])
+            image = Image(f"{self._name}-img-{next(self._image_numbers)}", "jpeg", checked.width, checked.height,
+                          checked.data, t_us, msg["ts_body"], pose, tracking, payload.get("ready_ms"))
+        except (MediaError, TypeError, ValueError, KeyError) as e:
+            self.refused_images += 1
+            link.log.warning("refused a still from the body: %s", short_repr(str(e), 160))
+            obs.emit("body.image_refused", "a still failed the media gate", body=self._name,
+                     problem=short_repr(str(e), 160), refused=self.refused_images)
+            raise BodyError("the body's still failed the media gate", code="bad_image") from None
+        obs.emit("body.frame", "camera still", body=self._name, image_id=image.image_id, encoding="jpeg",
+                 width_px=image.width_px, height_px=image.height_px, size_bytes=len(image.data),
+                 tracking=None if image.tracking is None else image.tracking.value, ready_ms=image.ready_ms,
+                 metadata_removed=checked.stripped)
+        return image
+
+    async def _on_unsolicited_image(self, link: Link, r: Received) -> None:
+        """An `image` that answers no pending capture_image: dropped (its bytes are not kept), counted, and past
+        UNSOLICITED_IMAGES_PER_MIN_MAX within a minute the link is closed (DEC-054)."""
+        if link is not self._link:
+            return
+        now = time.monotonic()
+        while self._unsolicited and now - self._unsolicited[0] > 60.0:
+            self._unsolicited.popleft()
+        self._unsolicited.append(now)
+        self.unsolicited_images += 1
+        obs.emit("body.image_unsolicited", "an image nobody asked for; dropped", body=self._name,
+                 in_last_minute=len(self._unsolicited), total=self.unsolicited_images)
+        if len(self._unsolicited) > UNSOLICITED_IMAGES_PER_MIN_MAX:
+            link.log.warning("closing: %d images nobody asked for within a minute", len(self._unsolicited))
+            self._unsolicited.clear()
+            await link.refuse(ProtocolError("bad_sequence", "too many images nobody asked for; closing", fatal=True,
+                                            reply_to=r.msg["id"]))
+            await link.close(CLOSE_PROTOCOL_ERROR, "unasked images")
+        else:
+            link.log.info("dropped an image nobody asked for (id %d; %d in the last minute)", r.msg["id"],
+                          len(self._unsolicited))
 
     # ---- microphone (card P2-02) ---------------------------------------------------------------------
 

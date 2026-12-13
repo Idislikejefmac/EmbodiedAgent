@@ -253,6 +253,14 @@ def _image_block(image: Image) -> dict[str, Any]:
                                         "data": base64.b64encode(image.data).decode("ascii")}}
 
 
+PictureApproval = Callable[[Image], bool]
+
+
+def _withheld_block(image: Image) -> dict[str, Any]:
+    return {"type": "text", "text": f"[picture {image.image_id} was taken but is not shown to you: no picture goes to "
+                                    "the model without Jeff's approval for that picture, given at the console]"}
+
+
 def _walk_strings(value: Any, depth: int = 0) -> tuple[int, int]:
     """(characters of text, number of images) in a request part, without looking at image data."""
     if depth > 40:
@@ -285,8 +293,13 @@ class Agent:
 
     def __init__(self, registry: ToolRegistry, model: ModelClient, guard: SpendGuard, *, settings: AgentSettings,
                  prompt: SystemPrompt, capture: PromptCapture | None = None, on_text: TextSink | None = None,
-                 speech: TtsEngine | None = None, filler: bool = True):
+                 speech: TtsEngine | None = None, filler: bool = True,
+                 approve_picture: PictureApproval | None = None):
         self.registry = registry
+        # Pictures to the model (Jeff, 13 Dec 2026: "look: ask me each time"): a picture goes into a request only
+        # if this says yes for that picture. None (the default) says no to every picture: the console approval is
+        # not built yet (card P1-02), so until then no picture reaches the model.
+        self.approve_picture = approve_picture
         self.model = model
         self.guard = guard
         self.settings = settings
@@ -371,7 +384,7 @@ class Agent:
             text, cut = clean_input(inp.text)
             label = _LABEL.get(inp.source, "[app | unknown speaker]")
         content: list[dict[str, Any]] = [{"type": "text", "text": f"{label}: {text or '(nothing was said)'}"}]
-        content += [_image_block(img) for img in inp.images]
+        content += [self._picture_block(img) for img in inp.images]
         return {"role": "user", "content": content}, len(text) + (1 if cut else 0)
 
     # ---- one turn ---------------------------------------------------------------------------------------
@@ -575,8 +588,19 @@ class Agent:
             t.spoke = True
         return self._tool_result_block(call, r)
 
-    @staticmethod
-    def _tool_result_block(call: ToolCall, r: ToolResult) -> dict[str, Any]:
+    def _picture_block(self, image: Image) -> dict[str, Any]:
+        """The picture itself only when approved for this picture; otherwise a note saying it was withheld."""
+        approved = False
+        if self.approve_picture is not None:
+            try:
+                approved = self.approve_picture(image) is True
+            except Exception:  # broad-except: any failure of the approval callback is a refusal (the picture is withheld)
+                log.exception("picture approval failed; the picture is withheld")
+        obs.emit("agent.picture", "picture sent to the model" if approved else "picture withheld from the model",
+                 image_id=image.image_id, sent=approved)
+        return _image_block(image) if approved else _withheld_block(image)
+
+    def _tool_result_block(self, call: ToolCall, r: ToolResult) -> dict[str, Any]:
         text = json.dumps(r.to_json(), ensure_ascii=False)
         failed = not r.ok
         if len(text.encode("utf-8")) > TOOL_RESULT_MAX_BYTES:
@@ -584,7 +608,7 @@ class Agent:
             text = json.dumps({"ok": False, "status": "error", "code": "result_too_large",
                                "message": "That result was too large to use."})
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
-        content += [_image_block(a) for a in r.attachments[:MAX_IMAGES_IN_CONTEXT]]
+        content += [self._picture_block(a) for a in r.attachments[:MAX_IMAGES_IN_CONTEXT]]
         block: dict[str, Any] = {"type": "tool_result", "tool_use_id": call.call_id, "content": content}
         if failed:
             block["is_error"] = True

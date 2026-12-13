@@ -121,6 +121,8 @@ entry = [
   { id = "field.image.pose.orientation_xyzw", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.image.pose.position_m", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.image.width", kind = "field", card = "P0-05", boundary = "B1" },
+  { id = "field.image.ready_ms", kind = "field", card = "P1-01", boundary = "B1" },
+  { id = "field.image.tracking", kind = "field", card = "P1-01", boundary = "B1" },
   { id = "field.pose.frame_id", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.pose.orientation_xyzw", kind = "field", card = "P0-05", boundary = "B1" },
   { id = "field.pose.position_m", kind = "field", card = "P0-05", boundary = "B1" },
@@ -366,6 +368,7 @@ entry = [
   { id = "android_component.debug.receiver.DebugCommandReceiver", kind = "android_component", card = "P0-05", boundary = "B12", exported = "true", permission = "android.permission.DUMP" },
   { id = "android_component.debug.service.LinkService", kind = "android_component", card = "P2-02", boundary = "B12", exported = "false", permission = "" },
   { id = "android_component.main.activity.ArCheckActivity", kind = "android_component", card = "P0-05", boundary = "B12", exported = "false", permission = "" },
+  { id = "android_component.main.activity.CameraActivity", kind = "android_component", card = "P1-01", boundary = "B12", exported = "false", permission = "" },
   { id = "android_component.main.activity.MainActivity", kind = "android_component", card = "P0-05", boundary = "B12", exported = "true", permission = "" },
   { id = "android_component.main.service.LinkService", kind = "android_component", card = "P0-05", boundary = "B12", exported = "false", permission = "" },
 
@@ -588,6 +591,17 @@ entry = [
   # ---- P2-02 follow-up (6 Dec 2026): the body ends capture by itself ----
   { id = "body_impl_method.SimBody.end_capture", kind = "body_impl_method", card = "P2-02", boundary = "B3", note = "a test control: the simulated recorder stops by itself" },
   { id = "event_type.body.mic_ended", kind = "event_type", card = "P2-02", boundary = "B10", status = "live" },
+  # ---- P1-01 (13 Dec 2026): camera stills over the link, the media gate, capture-check, the picture approval gate ----
+  { id = "cli_command.brain.capture-check", kind = "cli_command", card = "P1-01", boundary = "B11" },
+  { id = "cli_arg.brain.capture-check.--body", kind = "cli_arg", card = "P1-01", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
+  { id = "cli_arg.brain.capture-check.--profile", kind = "cli_arg", card = "P1-01", boundary = "B11" },
+  { id = "cli_arg.brain.capture-check.--seconds", kind = "cli_arg", card = "P1-01", boundary = "B11", note = "a number 1 to CAPTURE_CHECK_MAX_S" },
+  { id = "cli_arg.brain.capture-check.--rate", kind = "cli_arg", card = "P1-01", boundary = "B11", note = "a number 0.1 to CAPTURE_CHECK_RATE_HZ_MAX" },
+  { id = "cli_arg.brain.capture-check.--max-edge", kind = "cli_arg", card = "P1-01", boundary = "B11", note = "an integer CAPTURE_MAX_EDGE_PX_MIN to CAPTURE_MAX_EDGE_PX_MAX" },
+  { id = "cli_arg.brain.capture-check.--wait", kind = "cli_arg", card = "P1-01", boundary = "B11" },
+  { id = "event_type.body.image_refused", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
+  { id = "event_type.body.image_unsolicited", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
+  { id = "event_type.agent.picture", kind = "event_type", card = "P1-01", boundary = "B10", status = "live" },
 ]
 
 # ---- gate functions (docs/testing/00 section 4.4: E1a and E1b read this table) ---------------------------

@@ -4,91 +4,88 @@ Written as in [`../LANE_RULES.md`](../LANE_RULES.md) section 3.
 
 ## 1. Written
 
-7 Dec 2026 07:17 (first written 6 Dec 19:50), lane `EmbodiedAgent`, history 72k. Branch `main` at `bfba196`
-(pushed; holds all the 6 Dec work and the 7 Dec status update). Since then only this file and STATUS.md "How to
-work here" changed, not committed. Window colour: purple (remind Jeff: "Type: /color purple"). Model: Opus.
-Jeff, 7 Dec about 07:15: he will pick this up later and asked that all pending work, questions and learnings be
-kept in the documents.
+13 Dec 2026 11:40, lane `EmbodiedAgent`, history about 170k. Branch `main` at `8551da8` (pushed); a lot is uncommitted
+(section 5). Window colour: purple (remind Jeff: "Type: /color purple"). Model: Opus.
 
 ## 2. Read first
 
-- [`../questions.html`](../questions.html): what waits for Jeff now.
-- STATUS.md "Now" (already loaded) for P2-05 and P2-07.
-- Only if reworking that code: [`../tts.md`](../tts.md), [`../vad.md`](../vad.md) "Echo handling", and the four
-  reports in [`../audits/`](../audits/) dated 2026-12-06.
+- STATUS.md "Now" (loaded): the 13 Dec P1-01 entry and the voice phone results.
+- [`../questions.html`](../questions.html): one question open (OpenCV download).
+- `testing/DECISIONS.md`: search "13 Dec 2026" for the rows answered today (pictures, look, digiKam, Syd).
+- Only when the digiKam stick arrives: `tools/digikam_survey.ps1` (what it copied).
 
 ## 3. Current work
 
-The evening's work is built, audited by Fable twice and fixed, and all checks pass. It was **committed and pushed on
-7 Dec** on Jeff's "commit" (message from a file with `git commit -F`, because PowerShell 5.1 mangles a here-string
-piped to git), and is **not tried on the phone**. Next step: wait for Jeff. Then the phone
-checks when he has time (below), or new work: the voice cards run out after these; everything else waits on G1's
-real-model test and decisions DEC-054, DEC-016, DEC-040 (STATUS "Next").
+P1-01 camera stills is built (by an Opus subagent), installed on the phone (13 Dec 11:35) and NOT yet tried there.
+The first `capture-check` run timed out: the phone did not connect within 300 s (Jeff was busy). Next step: when Jeff
+is ready, re-run
+`.\.venv\Scripts\python -u -m brain capture-check --body phone --seconds 300 --rate 1 --wait 300`
+(background, output to the scratchpad), launch the app with
+`adb -s 192.168.1.121:42707 shell monkey -p com.jmd.embodied.body -c android.intent.category.LAUNCHER 1`;
+Jeff: Camera (grant permission), back, Save and connect, Camera again and leave open; turn the phone once. Pass:
+every capture gives a still, p50 under 150 ms, p95 under 250 ms, tracking ok; on screen "long gaps" near 0, images
+acquired = closed. Record the result in STATUS and the plan's P1-01.
 
-Phone checks owed (Jeff deferred them, 6 Dec about 17:15: "I don't have time to check on the phone, can you presume
-success and continue on to the next set of logic"): install
-`body-android\app\build\outputs\apk\debug\app-debug.apk` (built about 19:00, not installed; adb saw no device at
-17:10, so Jeff must plug in or enable Wireless debugging), Jeff taps "Save and connect", then
-`python -m brain mic-check --body phone --seconds 120 --segment push-to-talk --transcribe --reply`,
-`python -m brain tts-check --body phone --tries 10`, and `tts-check --listen` for P2-07 step 1's self-trigger count.
+digiKam seed: done 13 Dec (STATUS "Now"). Jeff asked for the whole databases locally ("Please copy the entirety of
+the database files into the local project", 13 Dec): `data/digikam_source/`. Jeff and Syd extracted by
+`tools/digikam_extract.py` into `data/faces/digikam_seed/`; vectors are SFace. Nothing more owed on it.
 
 ## 4. Running or in flight
 
-Nothing running. All subagents have reported.
+Nothing running. The P1-01 subagent has reported. The Kotlin compiler daemon from its Android build may still be
+running (about 2 GB): end it before any full chaos run, checking it is not another project's.
 
 ## 5. Uncommitted changes
 
-Only two, from 7 Dec after `bfba196`: this file (refreshed), and `STATUS.md` "How to work here" (two working notes
-moved in from section 10). Everything else was committed and pushed in `bfba196`, which holds (45 entries, all this
-lane's):
-- P2-05: `brain/voice/tts.py`, `ttscheck.py`, `brain/agent/loop.py`, `scripted.py` (stand-in model), `chat.py`,
-  `__main__.py`, `body/link.py`, `body/sim.py`, Kotlin `Speech.kt`, `AndroidSpeech.kt`, `BrainLink.kt`, `Limits.kt`,
-  tests `test_tts.py`, `test_tts_audit.py`, `SpeechTest.kt`; protocol 4.8 to 4.10.
-- P2-07 steps 1 to 4 and fixes: `brain/voice/duplex.py`, `miccheck.py`, `transport/server.py` (port in use),
-  `body/streams.py`, `limits.py` A.8 and A.9, `obs/events.py`, `tools/chaos/manifest.toml`, tests
-  `test_echo_handling.py`, `test_echo_audit.py`, `test_mic_ended.py`, `test_port_in_use.py`, `test_mic_check.py`.
-- `config.toml`: `[stt]` small.en float16 (Jeff's choice). Was committed in `4f864fb`.
-- Docs: `tts.md` (new), `vad.md`, `agent_loop.md`, `observability.md`, `adding_a_body.md`,
-  `body_tools_egress_v0.md`, `README.md`, `protocol/v0.md`, `STATUS.md`, `questions.html`, the plan (Changed notes
-  under P2-01, P2-05, P2-07), `CLAUDE.md` (rows for `tts.md` and `docs/audits/`), new `docs/audits/` (4 reports).
+All of this session's work (commits wait for Jeff's word):
+- P1-01 (subagent): Kotlin `Capture.kt`, `CameraHub.kt`, `CameraActivity.kt`, `CaptureTest.kt` (new), `BrainLink.kt`,
+  `Limits.kt`, `MainActivity.kt`, manifest; brain `brain/vision/` (new, `jpeg.py`), `body/link.py`, `sim.py`,
+  `types.py`, `agent/loop.py` (pictures withheld from Claude by default, `approve_picture`), `__main__.py`
+  (`capture-check`), `limits.py`, `obs/events.py`; protocol `v0.md` 4.6, schema, hostile corpus; tests
+  `test_capture_link.py`, `test_capture_check.py`, `tests/corpora/images/`, edits to four other tests;
+  `tools/chaos/manifest.toml`, `pyproject.toml`; README, `agent_loop.md`, `adding_a_body.md`, plan note under P1-01.
+- Mine: `STATUS.md` (voice phone results, G1 GO, decisions), `gates/G1.md` (GO), `questions.html`,
+  `testing/DECISIONS.md`, `tools/digikam_survey.ps1` (new), this file.
 
 ## 6. Decisions
 
-Jeff, 6 Dec, all quoted in `questions.html`: "accept small.en float16 at 330 ms" (16:18); "voice: phone, build with
-stand-in", Syd "later" (16:35); "go P2-05" with reduced P2-01 (PCM `audio_out` player deferred); the 17:15 quote
-above, which also asked for a Fable audit. Committing and pushing `4f864fb` was on his word ("after committing and
-pushing", 16:35); it does not cover later work.
-Subagents' choices, not Jeff's (details in `docs/audits/` fix reports): at most 3 sentences queued on the body; a
-turn ends when the model text is done, the last sentences are handed over afterwards; the filler is off in
-`--reply`; barge-in is by button only and re-interrupts speech that starts while the button is held; own-voice guard
-drops a hands-free transcript only with at least 7 words and 0.85 of letters in shared runs (11 of 12 echoes, 21 of
-22 genuine replies kept on 34 cases); port in use exits 2; all new limits provisional.
+All 13 Dec, quoted in `questions.html` (answered list) and `testing/DECISIONS.md`: P2-05/P2-07 phone checks "that all
+worked"; "G1 GO" (without the real-model checklist; its live items carried to the first paid run); "picture rules: as
+recommended" (DEC-054); "picture decoding: in the brain for now" (DEC-016); "quiet mode: as recommended" (DEC-040);
+picture rule (shrunk, temporary, stays on the laptop; only a face crop may ever leave); "look: ask me each time";
+"picture keep: as recommended" (10 min or session end); "pairing record: yes, refuse later"; "mic run counts";
+"people: my approval is enough"; digiKam seed scoped to Jeff and Syd; "Syd is my wife, she is 60 years old, and you
+have her permission ... nothing leaves this machine or the one-or-two devices". Subagent's choices (not Jeff's): camera
+only while the Camera screen is open; stills in memory only; JPEG structure check without full decode.
 
 ## 7. Pending work
 
-1. (Done 7 Dec: committed and pushed.)
-2. The phone checks (section 3).
-3. P2-04's "Syd" check (Jeff: later; needs his names for `data/stt_hints.txt`).
-4. The 5-minute mic run question; the adb-pairing question (both in `questions.html`).
-5. Owed chaos experiments (hints and VAD model store exempted in the manifest). Full chaos not run since `7fbd7ca`.
+1. P1-01 phone acceptance run (section 3).
+2. The pairing record ("paired by adb" next to the token; `pair --rotate` resets it); refusal later.
+4. Full pytest once more (the last full run had 4 failures fixed by one comment line; only the affected tests were
+   rerun: 58 passed, 1 skipped).
+5. Then P1-02 (Opus: image transport, console approval of each picture, shrink to the smallest size that face and
+   body recognition still read), P1-03, P1-04, P1-05, gate G2. Face cards P3-01 to P3-04 after G2 unless Jeff
+   says "faces may start before G2" (he wants faces tried early; ask).
+6. Still owed: Syd hint check (later); paid "10 real replies" and G1's live items (when Jeff turns on paid calls).
 
 ## 8. Open questions
 
-For Jeff, in `questions.html`: `mic run counts` or `mic run later`; `pairing record: yes, refuse later` or
-`pairing record: wait` (my recommendation: the first). Whether to commit the two small document edits made after `bfba196`: `commit`.
-For myself: `test_lint.py::test_e1b` fails only in subset runs (built for the full collection); passes in full runs.
+- For Jeff: `install opencv and face models: yes` or `opencv: later` (questions.html 1).
+- For Jeff, not yet in questions.html: `faces may start before G2`. And `commit` for today's work.
+- For myself: the subagent's "sign test" question is moot (G1 is GO); `/look` withholds pictures until P1-02.
 
 ## 9. Checks
 
-After the last code change (P2-07 audit fixes, about 19:40): full pytest 3,120 passed, 0 failed, 7 skipped, 29
-deselected, 2 xfailed; mypy clean (93 files); quick chaos PASS (41.6 s, over its 30 s budget as always). Android
-unit tests (76), both lints and the debug build passed after the P2-05 fixes (about 19:00); no Kotlin changed since.
-Full chaos not run. Nothing tried on the phone since P2-04's acceptance trials.
+After the last code change (P1-01): full pytest 3,195 passed, 4 failed (fixed by one marker comment; affected tests
+then 58 passed, 1 skipped; full suite not rerun); mypy clean (96 files); quick chaos PASS (39 s); Android unit tests,
+both lints and the debug build passed. Full chaos not run. On the phone 13 Dec: mic-check --reply, tts-check
+--tries 10, tts-check --listen all passed (numbers in STATUS).
 
 ## 10. Only this session knows
 
-- The port-8765 hold and `python -u` notes now live in STATUS.md "How to work here".
-- The handoff said 44 changed entries on 6 Dec; there were 45 (48 files once `docs/audits/` was expanded). Nothing was
-  missing; the count was simply off.
-- Use the Monitor tool with an until-loop to wait for "listening for" in a check's output; `Start-Sleep` chains are
-  blocked.
+- Phone: Wireless debugging at 192.168.1.121:42707 (port changes when Jeff toggles it). Pair with
+  `adb pair <ip>:<pairing port> <code>`; `adb mdns services` shows the pairing port while the phone's pairing dialog
+  is open. If `adb devices` lists it twice, `adb disconnect` the `_adb-tls-connect` entry (otherwise `adb reverse`
+  fails). These notes are also in STATUS "Now".
+- Monitor: `tr` has no `--line-buffered`; use `tail -n +1 -f file | grep -a --line-buffered ...`.

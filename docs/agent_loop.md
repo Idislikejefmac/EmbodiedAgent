@@ -111,6 +111,11 @@ prompt says the same, but the registry is the enforcement.
   `cache_control` (the memory block is the last system block; the last tool definition carries the tools'
   breakpoint). The cost events show `cache_read_tok` and `cache_write_tok`. A prefix shorter than the model's
   minimum cacheable length is simply not cached.
+- **No picture goes to the model without Jeff's approval for that picture** (13 Dec 2026, "look: ask me each
+  time"; enforced in code since P1-01). `Agent(approve_picture=...)` is asked about each picture, in a turn's input
+  or a tool result; anything but `True`, or an approval that fails, withholds it, and the model gets a one-line
+  note instead (`agent.picture` event either way). The default is no approval, so today every picture is withheld,
+  `/look` included: the console approval that shows Jeff the exact picture is card P1-02's.
 - At most MAX_IMAGES_IN_CONTEXT pictures stay in the context, counting pictures in tool results; older ones are
   replaced by a one-line note. HISTORY_TURNS_MAX finished turns are kept.
 - Thinking blocks are passed back unchanged; dropping old turns and old pictures edits history, which the API's

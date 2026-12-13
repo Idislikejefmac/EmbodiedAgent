@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 import uuid
 from collections import deque
 from collections.abc import Iterable
@@ -290,6 +291,7 @@ class SimBody(Body):
         if not isinstance(max_edge_px, int) or isinstance(max_edge_px, bool) or not low <= max_edge_px <= high:
             obs.emit("validation.failed", "max_edge_px refused", parameter="max_edge_px", problem="not an integer in range")
             raise ValueError(f"max_edge_px must be an integer from {low} to {high}")
+        t0 = time.monotonic()
         _, data = self._images[self._image_count % len(self._images)]
         self._image_count += 1
         encoding, width, height = sim_assets.image_size(data)
@@ -302,7 +304,8 @@ class SimBody(Body):
         t = now_us()
         obs.emit("body.frame", "camera still", body="sim", image_id=f"sim-img-{self._image_count}", encoding=encoding,
                  width_px=width, height_px=height, size_bytes=len(data))
-        return Image(f"sim-img-{self._image_count}", encoding, width, height, data, t, t + self.clock_offset_us, pose)
+        return Image(f"sim-img-{self._image_count}", encoding, width, height, data, t, t + self.clock_offset_us, pose,
+                     None if pose is None else pose.tracking, round((time.monotonic() - t0) * 1000))
 
     # ---- microphone ------------------------------------------------------------------------------
 

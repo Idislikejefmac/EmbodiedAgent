@@ -41,6 +41,12 @@
         <activity
             android:name=".ArCheckActivity"
             android:exported="false" />
+        <!-- Card P1-01: the camera preview; the brain's capture_image is answered while it is open. It turns with
+             the phone without restarting, so tracking is never interrupted by a rotation. -->
+        <activity
+            android:name=".CameraActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false" />
         <service
             android:name=".LinkService"
             android:exported="false"

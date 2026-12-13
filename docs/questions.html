@@ -25,40 +25,43 @@
 <body>
 
 <h1>Questions for Jeff</h1>
-<p class="meta">EmbodiedAgent. Last updated 6 Dec 2026, evening. Only questions that are waiting for you now are listed.
+<p class="meta">EmbodiedAgent. Last updated 13 Dec 2026, about 12:25. Only questions that are waiting for you now are listed.
 To answer, type the line shown (or your own words) in the Claude Code window.</p>
 
-<h2>Waiting for you (2)</h2>
+<h2>Waiting for you (1)</h2>
 
 <div class="q">
-  <h3>1. Does today's 5-minute push-to-talk run count as the 5-minute microphone run you were owed?</h3>
-  <p class="blocks">Needed before: closing the microphone card (P2-02).</p>
-  <p>In the first speech-to-text try on 6 Dec the phone streamed for 300 seconds: 3,729 pieces of sound, none lost. The
-  card asked for a 5-minute run, but it meant hands-free listening, and this one was push-to-talk.</p>
-  <p>To accept: <code class="say">mic run counts</code>. Alternative: <code class="say">mic run later</code> (I will
-  not start a hands-free run until you say).</p>
-</div>
-
-<div class="q">
-  <h3>2. Should the laptop record how the phone was paired, and refuse the microphone to an adb-paired phone?</h3>
-  <p class="blocks">Needed before: the test design's microphone pairing checks (T-P2-02-011 and -019), and before the
-  microphone is used outside development.</p>
-  <p>The test design says the laptop should only stream the microphone from a phone that was paired on screen (a code
-  shown by the laptop and confirmed on the phone), not one paired over the USB debugging cable (adb). Today the laptop
-  cannot tell the two apart: both end with the same secret, and nothing records how it was delivered. On-screen pairing
-  does not exist yet (you deferred it on 6 Dec), so adb is the only way, and refusing the microphone for adb now would
-  switch the microphone off completely.</p>
-  <p>Recommended: the laptop's own pairing command writes "paired by adb" next to the secret now (a small change to how
-  the secret is stored; <code>pair --rotate</code> resets it), and the refusal is switched on only when on-screen pairing
-  is built. Nothing the phone says can change the record.</p>
-  <p>To accept: <code class="say">pairing record: yes, refuse later</code>. Alternative: <code class="say">pairing
-  record: wait</code> (nothing changes until on-screen pairing is built).</p>
+  <h3>1. Front camera: add a switch, or replace the back camera?</h3>
+  <p class="blocks">Needed before: the 5-minute camera check (P1-01), which you asked to run on the front camera.</p>
+  <p>The Camera screen uses the phone's tracking library (ARCore), which knows where the phone is and how it is turned
+  only through the back camera. Front-camera pictures work, but they come without that position, so the test's
+  "tracking ok" check is dropped for them. The front camera is better for faces. A switch on the Camera screen (front
+  or back, front by default) keeps both; it needs a small change to the phone app and the message format, and a new
+  build on the phone.</p>
+  <p>To accept: <code class="say">camera switch: front by default</code>. Alternative: <code class="say">front camera
+  only</code> (drop the back camera for now).</p>
 </div>
 
 <h2>Already answered</h2>
 <div class="answered">
 <table>
   <tr><th>When</th><th>Question</th><th>Your decision</th></tr>
+  <tr><td>13 Dec 2026, about 12:21</td><td>Commit today's work?</td><td>"commit". Committed and pushed after the OpenCV install finished.</td></tr>
+  <tr><td>13 Dec 2026, about 12:20</td><td>May the face work start before the camera gate (G2)?</td><td>"faces may start before G2". Face cards P3-01 to P3-04 may run alongside P1-02 to P1-05.</td></tr>
+  <tr><td>13 Dec 2026, about 12:10</td><td>Must the full digiKam copy be deleted before the laptop is returned?</td><td>"Anything in the c:\jeffsource root will be removed long before this laptop needs to be returned." No separate reminder is kept for it.</td></tr>
+  <tr><td>13 Dec 2026, about 12:05</td><td>Keep only your and Syd's face data from the digiKam stick, or the whole databases?</td><td>"Please copy the entirety of the database files into the local project". Both databases (everyone tagged) are in <code>data/digikam_source/</code>, read-only and never committed; only your and Syd's records are extracted for use (<code>data/faces/digikam_seed/</code>).</td></tr>
+  <tr><td>13 Dec 2026, about 11:55</td><td>Does Syd agree to her digiKam catalogue and face data being used?</td><td>"Syd is my wife, she is 60 years old, and you have her permission ... nothing leaves this machine or the one-or-two devices". Face recognition is seeded from digiKam, for you and Syd only.</td></tr>
+  <tr><td>13 Dec 2026, about 12:16</td><td>May I download OpenCV and its two face models (YuNet finds faces, SFace turns each into numbers)?</td><td>"install opencv and face models: yes". Installed 13 Dec and added to the lockfile. Correction: YuNet's licence is MIT, not Apache 2.0 as asked (also permissive); SFace is Apache 2.0.</td></tr>
+  <tr><td>13 Dec 2026, about 11:40</td><td>Should a picture with a person in it never be offered to Claude at all?</td><td>"people: my approval is enough". A picture with a person may be offered; it goes to Claude only after you see that exact picture and approve it at the laptop (never by voice or from the phone).</td></tr>
+  <tr><td>13 Dec 2026, about 11:35</td><td>Does the 5-minute push-to-talk run of 6 Dec (300 s, 3,729 pieces of sound, none lost) count as the 5-minute microphone run?</td><td>"mic run counts". The loss run on P2-02 is closed.</td></tr>
+  <tr><td>13 Dec 2026, about 11:30</td><td>Should the laptop record how the phone was paired, and refuse the microphone to an adb-paired phone?</td><td>"pairing record: yes, refuse later". The laptop's pairing command will note "paired by adb" next to the secret now; the refusal is switched on only when on-screen pairing is built.</td></tr>
+  <tr><td>13 Dec 2026, about 11:18</td><td>How long are temporary pictures kept?</td><td>"picture keep: as recommended": in a temporary folder under data/, each deleted after 10 minutes or at session end, whichever is first; a picture with a face deleted as soon as the face is turned into numbers.</td></tr>
+  <tr><td>13 Dec 2026, about 11:15</td><td>May the agent send a picture to Claude when it needs to "look"?</td><td>"look: ask me each time", because a picture could show someone unclothed who would not want it shared. No picture goes to Claude without your approval for that picture.</td></tr>
+  <tr><td>13 Dec 2026, about 11:05</td><td>Camera picture rules (too many, unasked-for, sideways, oversized)</td><td>"picture rules: as recommended" (DEC-054).</td></tr>
+  <tr><td>13 Dec 2026, about 11:05</td><td>Open pictures in a separate walled-off program?</td><td>"picture decoding: in the brain for now" (DEC-016).</td></tr>
+  <tr><td>13 Dec 2026, about 11:05</td><td>Who may switch quiet mode off?</td><td>"quiet mode: as recommended": anyone may switch it on; only you at the laptop or a recognised household member may switch it off (DEC-040).</td></tr>
+  <tr><td>13 Dec 2026, about 11:05</td><td>How pictures are handled (a requirement you gave)</td><td>"pictures to be reduced size while being legible for body and facial recognition, kept in a temporary folder structure ... not go off the machine, the exception is if we need to process the facial recognition, but for that ... only the face section". Recorded in testing/DECISIONS.md.</td></tr>
+  <tr><td>13 Dec 2026, about 10:50</td><td>Gate G1, after spoken replies, interrupt and self-hearing passed on the phone</td><td>"G1 GO". Given without the real-model checklist (paid calls still off); its live checks move to the first paid run (docs/gates/G1.md).</td></tr>
   <tr><td>6 Dec 2026, about 17:15</td><td>Try spoken replies (P2-05) on the phone now?</td><td>"I don't have time to check on the phone, can you presume success and continue on to the next set of logic, then have a fable model audit that as well". The phone try is owed, not passed. Next built: not hearing itself and push-to-talk interrupt (the early parts of P2-07) and three small fixes; a Fable audit of P2-05 and of that work.</td></tr>
   <tr><td>6 Dec 2026, 16:35</td><td>Spoken replies (P2-05): which voice, and paid Claude calls now?</td><td>"voice: phone, build with stand-in". The phone's built-in voice speaks; no paid voice service. P2-05 is built and tested against a stand-in for Claude's stream, with no paid calls; paid replies stay "later". The "Syd" names check: "We'll worry about the Syd thing later".</td></tr>
   <tr><td>6 Dec 2026, 16:18</td><td>Speech-to-text speed: about 330 ms from release to words, against the card's 300 ms (four tries on the phone, <code>docs/stt.md</code>)</td><td>"accept small.en float16 at 330 ms". <code>config.toml</code> now says <code>small.en</code> with <code>float16</code>.</td></tr>

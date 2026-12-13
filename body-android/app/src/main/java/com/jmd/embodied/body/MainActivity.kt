@@ -104,6 +104,10 @@ class MainActivity : Activity(), BrainLink.Listener {
             text = "ARCore check"
             setOnClickListener { startActivity(Intent(this@MainActivity, ArCheckActivity::class.java)) }
         }
+        val camera = Button(this).apply {
+            text = "Camera (the brain may take stills while it is open)"
+            setOnClickListener { startActivity(Intent(this@MainActivity, CameraActivity::class.java)) }
+        }
         logView = TextView(this).apply { textSize = 13f; setPadding(0, pad, 0, 0) }
         notice = TextView(this).apply { textSize = 14f; setTextColor(Color.rgb(190, 30, 30)) }
         val column = LinearLayout(this).apply {
@@ -122,6 +126,7 @@ class MainActivity : Activity(), BrainLink.Listener {
                 addView(micNote)
             }
             addView(echoButton)
+            addView(camera)
             addView(arCheck)
             addView(logView)
         }

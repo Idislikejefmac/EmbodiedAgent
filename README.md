@@ -94,6 +94,7 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 
 ```powershell
 .\.venv\Scripts\python tools\fetch_vad_model.py                                    # one-time, verified download of the Silero voice-detection model (2 MB, MIT; no PyTorch)
+.\.venv\Scripts\python tools\fetch_face_models.py                                   # one-time, verified download of the YuNet and SFace face models (39 MB; docs/faces.md)
 .\.venv\Scripts\python -m brain mic-check                                         # SimBody's microphone, 5 s: chunks, loss, level
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 12 --transcribe  # the phone; the local speech model prints what it heard (at most 30 s)
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 300              # the card's acceptance run: under 0.5 percent of chunks lost
@@ -102,6 +103,8 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 .\.venv\Scripts\python -m brain mic-check --body phone --seconds 120 --segment push-to-talk --transcribe --reply  # a STAND-IN (no model call) answers in three sentences, streamed a sentence at a time; press the button while it talks to stop it (card P2-05)
 .\.venv\Scripts\python -m brain tts-check --body phone   # streamed speech: first audio, gaps between sentences, 10 cancels; no model call (docs/tts.md)
 .\.venv\Scripts\python -m brain tts-check --body phone --listen   # the same, and counts what the microphone picks up of the body's own voice (docs/vad.md "Echo handling")
+.\.venv\Scripts\python -m brain capture-check                    # SimBody's camera, 60 s at 1 Hz: stills, capture-to-ready time, tracking
+.\.venv\Scripts\python -m brain capture-check --body phone --seconds 300 --rate 1   # card P1-01's acceptance run (open the app's Camera screen first)
 ```
 
 `--body phone` starts the brain's server itself and waits for the phone: open the app and tap "Save and connect" each time, because the link stops when the check ends. The audio is measured in memory and nothing is written to disk (recordings wait for an encrypted store, DEC-023). Exit 0 means audio arrived and was not pure silence (and, with `--transcribe`, that the speech model ran); the loss figure is printed for you to read against the limit, it does not change the exit code.
@@ -109,6 +112,8 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 `--segment push-to-talk` or `hands-free` prints each utterance as it starts and ends, and with `--transcribe` decodes each the moment it ends; details in `docs/vad.md`.
 
 On the phone the microphone exists only in debug builds (the permission is in the debug manifest; a release build has no microphone code), until on-screen pairing is built. The app asks for the permission once. One button shows the truth: red **MICROPHONE ON** exactly while the recorder is open, grey **MICROPHONE OFF** otherwise. Tapping it while on switches the microphone off and blocks it: the brain is then answered `busy` and cannot turn it on; tap again to allow it. The recorder opens only while the link is connected and something in the brain is listening. "Hold to talk" marks the audio as push-to-talk (`ptt`). Rules: `protocol/v0.md` section 4.7.
+
+Camera stills (card P1-01): on the phone, tap "Camera" in the app; the brain can take stills only while that screen is open (otherwise it is answered `busy`), and the app asks for the camera permission there once. `capture-check` asks for one still every 1/`--rate` seconds (at most 2 a second, the phone's own limit) and prints stills received, `busy` and failed captures with their reasons, the phone's capture-to-ready median and 95th percentile (they must be under 150 and 250 ms), the brain's round trip, and the tracking state at each capture with every change. Exit 0 means every capture gave a still, both times were under their limits and tracking stayed ok. Each still is checked (`brain/vision/jpeg.py`), measured and dropped: nothing is written to disk, and no picture is sent to the model or anywhere else (pictures reach the model only with Jeff's approval for each one, which is not built yet). The Camera screen shows the preview and its own counters (frames, long gaps between frames, tracking changes, camera images acquired and closed). Rules: `protocol/v0.md` section 4.6.
 
 ## Profiles: a setup for each person
 

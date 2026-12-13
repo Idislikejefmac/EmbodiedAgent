@@ -37,6 +37,9 @@ import kotlin.random.Random
  *
  * All protocol state lives on one executor thread, so a JSON message and its binary frame are always sent
  * back to back and ids increase in wire order.
+ *
+ * Camera stills (card P1-01): `capture_image` is offered in the hello when ARCore is supported and the camera
+ * permission is granted; it is answered while the Camera screen is open (CameraHub, CameraActivity), else `busy`.
  */
 object BrainLink {
     const val TAG = "EmbodiedLink"
@@ -139,6 +142,7 @@ object BrainLink {
     private val pokeLimiter = RateLimiter(POKE_MIN_INTERVAL_MS)
     private var helloOfferedSpeech = false
     private var helloOfferedMic = false
+    private var helloOfferedCamera = false
     private val mic = MicStream(firstStreamId = MicStream.firstStreamId(System.currentTimeMillis()))
     private var micSource: MicSource? = null
     private var micInfo: MicInfo? = null
@@ -162,6 +166,7 @@ object BrainLink {
         AndroidSpeech.onUsableChanged = { usable -> post { onSpeechUsableChanged(usable) } }
         AndroidSpeech.onPlayback = { id, started, outcome -> post { onPlayback(id, started, outcome) } }
         AndroidSpeech.acquire(ctx)  // starts the text-to-speech engine; the hello offers speak_local only if it is usable
+        CameraHub.onResult = { r -> post { onStill(r) } }
         if (token == null) {
             stopInternal("not paired with a brain: run `python -m brain pair` on the laptop", State.NOT_PAIRED)
             return@post
@@ -242,6 +247,15 @@ object BrainLink {
             drop("microphone permission granted", reconnectNow = true)
         }
         showMic()
+    }
+
+    /** The camera permission was granted (on the Camera screen): reconnect so the hello offers the camera. */
+    fun cameraPermissionChanged() = post {
+        val ctx = appContext ?: return@post
+        if (started && phase != Phase.OPENING && !helloOfferedCamera && CameraHub.usable(ctx)) {
+            log("camera: permission granted after the hello: reconnecting to offer capture_image")
+            drop("camera permission granted", reconnectNow = true)
+        }
     }
 
     /** Debug builds only: shorten the give-up time for the next run (5 s to 3 min); reset by stop. */
@@ -342,17 +356,20 @@ object BrainLink {
         lastRxMs = SystemClock.elapsedRealtime()
         val speechUsable = AndroidSpeech.usable
         val micUsable = appContext?.let { MicFactory.usable(it) } ?: false
-        val capabilities = MicStream.helloCapabilities(SpeechController.helloCapabilities(BASE_CAPABILITIES, speechUsable), micUsable)
+        val cameraUsable = appContext?.let { CameraHub.usable(it) } ?: false
+        val capabilities = CameraHub.helloCapabilities(
+            MicStream.helloCapabilities(SpeechController.helloCapabilities(BASE_CAPABILITIES, speechUsable), micUsable), cameraUsable)
         helloOfferedSpeech = speechUsable
         helloOfferedMic = micUsable
+        helloOfferedCamera = cameraUsable
         val payload = JSONObject()
             .put("role", "body")
             .put("software", "embodied-body/${BuildConfigInfo.versionName(appContext)}")
             .put("versions", JSONArray(listOf(Protocol.VERSION)))
             .put("boot_id", bootId)
             .put("capabilities", JSONArray(capabilities))
-            .put("commands", JSONArray(MicStream.helloCommands(
-                SpeechController.helloCommands(Protocol.IMPLEMENTED_COMMANDS, speechUsable), micUsable)))
+            .put("commands", JSONArray(CameraHub.helloCommands(MicStream.helloCommands(
+                SpeechController.helloCommands(Protocol.IMPLEMENTED_COMMANDS, speechUsable), micUsable), cameraUsable)))
             .put("auth", JSONObject().put("nonce", LinkAuth.newNonce()))
         helloId = sendCritical("hello", payload) ?: return
         transcript = mutableListOf(LinkAuth.digest(lastSentText))
@@ -462,6 +479,7 @@ object BrainLink {
 
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
+        CameraHub.checkTimeout(now)
         if (phase != Phase.READY) {
             if (now - connectStartMs > HANDSHAKE_TIMEOUT_MS) drop("no handshake within ${HANDSHAKE_TIMEOUT_MS / 1000} s")
             return
@@ -784,6 +802,7 @@ object BrainLink {
                     result.put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
                 }
                 if (helloOfferedMic) result.put("mic", micStateJson())
+                if (helloOfferedCamera) result.put("camera", CameraHub.statusJson())
                 sendCritical("ack", JSONObject().put("status", "ok").put("result", result), replyTo = id)
                 log("command get_status answered")
             }
@@ -832,7 +851,56 @@ object BrainLink {
                 sendCritical("ack", JSONObject().put("status", "ok"), replyTo = id)
                 if (helloOfferedMic) sayMicState("stop_audio_in")
             }
+            "capture_image" -> {
+                if (!helloOfferedCamera) {
+                    sendError(Protocol.ProtocolException("not_implemented", "this body offered no camera", replyTo = id))
+                } else {
+                    val maxEdge = Protocol.optLong(payload.getJSONObject("args"), "max_edge")?.toInt() ?: 0
+                    val why = CameraHub.request(id, maxEdge, gen)
+                    if (why != null) {
+                        log("command capture_image refused: $why")
+                        sendError(Protocol.ProtocolException("busy", why, replyTo = id))
+                    }
+                    // Otherwise the still (or a refusal) comes back through CameraHub.onResult to onStill.
+                }
+            }
             else -> sendError(Protocol.ProtocolException("not_implemented", "$name is allowlisted but not built yet", replyTo = id))
+        }
+    }
+
+    // ---- camera stills (P1-01) ----
+
+    /** A still, or the reason there is none, for a capture_image of this connection; a later connection never gets it. */
+    private fun onStill(r: CameraHub.Result) {
+        val id = r.request.commandId
+        if (r.request.link != gen || phase != Phase.READY) {
+            log("camera: dropped the answer to capture_image $id (that connection is gone)")
+            return
+        }
+        when (r) {
+            is CameraHub.Result.Failed -> {
+                log("command capture_image $id failed: ${r.reason}")
+                sendError(Protocol.ProtocolException(r.code, r.reason, replyTo = id))
+            }
+            is CameraHub.Result.Still -> {
+                val payload = JSONObject().put("encoding", "jpeg").put("width", r.width).put("height", r.height)
+                    .put("byte_length", r.jpeg.size).put("tracking", r.tracking).put("ready_ms", r.readyMs)
+                r.pose?.let { p ->
+                    payload.put("pose", JSONObject().put("frame_id", r.frameId)
+                        .put("position_m", JSONArray(listOf(p[0].toDouble(), p[1].toDouble(), p[2].toDouble())))
+                        .put("orientation_xyzw", JSONArray(listOf(p[3].toDouble(), p[4].toDouble(), p[5].toDouble(), p[6].toDouble()))))
+                }
+                val myGen = gen
+                sendBulk("image", payload, r.jpeg, replyTo = id, ts = r.tsUs, onDropped = {
+                    // Dropped under backpressure before it was sent: say so, so the brain does not wait for it.
+                    post {
+                        if (myGen == gen && phase == Phase.READY) {
+                            sendError(Protocol.ProtocolException("busy", "the still was dropped under backpressure", replyTo = id))
+                        }
+                    }
+                })
+                Log.d(TAG, "still for capture_image $id: ${r.width}x${r.height}, ${r.jpeg.size} bytes, ${r.readyMs} ms, tracking ${r.tracking}")
+            }
         }
     }
 

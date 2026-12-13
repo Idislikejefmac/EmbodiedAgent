@@ -29,7 +29,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..limits import (AUDIO_CHANNELS_MAX, AUDIO_SAMPLE_RATE_HZ_MAX, AUDIO_SAMPLE_RATE_HZ_MIN, DISPLAY_NAME_MAX_CHARS,
-                      MAX_BINARY_BYTES, QUAT_NORM_TOL, WIRE_IMAGE_EDGE_MAX_PX)
+                      CAPTURE_READY_MS_MAX, MAX_BINARY_BYTES, QUAT_NORM_TOL, WIRE_IMAGE_EDGE_MAX_PX)
 
 # Identifiers that recorders may use as file names (same rule as protocol/v0.md section 2).
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(?!\n)$")
@@ -257,6 +257,11 @@ class Image:
     to know the body's geometry.
 
     `image_id` names the still in logs, caches and tool results; it is an identifier, never a path.
+
+    `tracking` is how far the body's tracking could be trusted when it took the picture, if it says
+    (a body sends no `camera_pose` while tracking is not ok, so this is the only word on it then).
+    `ready_ms` is the body's own time from the request to the still being ready to send, if it says
+    (card P1-01's capture-to-ready measurement); it is information, never used to decide anything.
     """
 
     image_id: str
@@ -267,6 +272,8 @@ class Image:
     t_us: int = 0
     t_body_us: int | None = None
     camera_pose: Pose | None = None
+    tracking: TrackingState | None = None
+    ready_ms: int | None = None
 
     def __post_init__(self) -> None:
         _ident(self.image_id, "image_id")
@@ -277,6 +284,9 @@ class Image:
         _data(self.data, "image data")
         _int(self.t_us, "t_us")
         _int(self.t_body_us, "t_body_us", optional=True)
+        if self.tracking is not None:
+            object.__setattr__(self, "tracking", TrackingState(self.tracking))
+        _int(self.ready_ms, "ready_ms", high=CAPTURE_READY_MS_MAX, optional=True)
 
     @property
     def media_type(self) -> str:
@@ -288,7 +298,8 @@ class Image:
         d = {"image_id": self.image_id, "encoding": self.encoding, "width_px": self.width_px,
              "height_px": self.height_px, "byte_length": len(self.data), "t_us": self.t_us,
              "t_body_us": self.t_body_us,
-             "camera_pose": None if self.camera_pose is None else self.camera_pose.to_json()}
+             "camera_pose": None if self.camera_pose is None else self.camera_pose.to_json(),
+             "tracking": None if self.tracking is None else self.tracking.value, "ready_ms": self.ready_ms}
         if include_data:
             d["data_b64"] = base64.b64encode(self.data).decode("ascii")
         return d
@@ -298,7 +309,7 @@ class Image:
         pose = d.get("camera_pose")
         return cls(d["image_id"], d["encoding"], d["width_px"], d["height_px"],
                    base64.b64decode(d.get("data_b64", ""), validate=True), d["t_us"], d.get("t_body_us"),
-                   None if pose is None else Pose.from_json(pose))
+                   None if pose is None else Pose.from_json(pose), d.get("tracking"), d.get("ready_ms"))
 
 
 @dataclass(frozen=True)

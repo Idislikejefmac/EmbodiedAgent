@@ -644,6 +644,8 @@ Canonical references to read at build time: the OWASP GenAI Security Project (LL
 
 **Risks.** 640x480 may be too soft for faces across a room. **Fallback.** Select a higher-resolution CPU image camera config; Google's docs warn this varies by device and costs performance, so measure heat again.
 
+**Changed (13 Dec 2026, when built).** Prerequisites (1) and (2) were already built in P0-05 (mutual HMAC authentication in `hello`/`auth`; the body's drop-oldest send queue); a still dropped by that queue is now answered `busy`. (3) waits for P1-05. The camera runs only while the app's Camera screen is open (a background camera would need a camera-type foreground service); otherwise `capture_image` is answered `busy`. "Capture-to-ready" is measured on the phone from the command's arrival to the JPEG being ready and sent as `image.ready_ms`; `python -m brain capture-check` runs the acceptance test. The brain's media gate checks the JPEG's structure and strips metadata but does not decode it (no decoder library installed; DEC-016). Stills are kept in memory only, and no picture reaches the model without Jeff's approval for that picture (the console approval is P1-02's; until then every picture is withheld).
+
 ### P1-02 Image transport and cost controls
 
 **Phase** 1 · **Depends on** P1-01, P0-06 · **Effort** M · **C** 3 · **I** 4 · **Model** Opus 5.5 (feeds agent, face service and waypoints; decides what costs money) · **Tag** TRANSFERS

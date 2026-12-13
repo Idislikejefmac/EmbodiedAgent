@@ -78,6 +78,9 @@ _ALL = [
     _t("body.status", "body", "INFO", "a status reading (connected, stale, battery, temperature)"),
     _t("body.event", "body", "INFO", "the body reported an event (name and data key count, never values)"),
     _t("body.frame", "body", "INFO", "a camera still arrived (id, encoding, size; never the pixels)"),
+    _t("body.image_refused", "body", "WARNING", "a camera still failed the media gate (why, briefly; never the pixels)"),
+    _t("body.image_unsolicited", "body", "WARNING", "an image no capture_image asked for was dropped (count in the last "
+       "minute; the link closes past UNSOLICITED_IMAGES_PER_MIN_MAX)"),
     _t("body.audio", "body", "INFO", "microphone audio is flowing (stream, chunk seq; every 25th chunk)"),
     _t("body.stream", "body", "INFO", "a body stream opened or closed (kind)"),
     _t("body.mic_ended", "body", "WARNING", "the body ended microphone capture by itself (its recorder stopped); the "
@@ -96,6 +99,8 @@ _ALL = [
     _t("tool.failed", "agent", "ERROR", "a tool handler or the registry raised unexpectedly (type, where)", crash=True),
     _t("channel.decision", "agent", "INFO", "the channel of a turn was worked out from its content sources"),
     _t("sensitivity.decision", "agent", "INFO", "a sensitive tool was allowed or refused, and why"),
+    _t("agent.picture", "agent", "INFO", "a picture was sent to the model or withheld (id, sent); pictures need "
+       "Jeff's approval for each one"),
     # ---- config, egress, startup and the process ----
     _t("config.loaded", "config", "INFO", "config.toml passed the gate (file name, body kind)"),
     _t("config.error", "config", "ERROR", "config.toml or .env was refused; the brain does not start (fail closed)"),
@@ -224,7 +229,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "message.error": ("link.peer_error", "link.refused"),
     "message.event": ("body.event",),
     "message.ack": ("link.unconsumed",),
-    "message.image": ("link.unconsumed",),
+    "message.image": ("body.frame", "body.image_refused", "body.image_unsolicited"),
     "message.pose": ("link.unconsumed",),
     "message.audio_in": ("body.audio",),
     "message.tracking_state": ("link.unconsumed",),
@@ -234,7 +239,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "body_method.status": ("body.status",),
     "body_method.events": ("body.event",),
     "body_method.stop": ("body.stop",),
-    "body_method.capture_image": ("body.frame", "body.not_supported"),
+    "body_method.capture_image": ("body.frame", "body.request", "body.image_refused", "body.not_supported"),
     "body_method.pose_stream": ("body.stream", "body.not_supported"),
     "body_method.audio_in_stream": ("body.stream", "body.audio", "body.not_supported"),
     "body_method.play_audio": ("body.speak", "body.not_supported"),
@@ -253,6 +258,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "cli_command.brain.stt-check": ("speech.stt",),
     "cli_command.brain.mic-check": ("body.stream", "body.audio"),
     "cli_command.brain.tts-check": ("speech.sentence", "speech.playback", "speech.reply_end"),
+    "cli_command.brain.capture-check": ("body.frame", "body.request"),
     "cli_command.brain.chat": ("turn.start", "turn.end", "model.call_start", "model.call_end", "cost.update"),
     "message.speak_local": ("body.speak", "body.request"),
 }

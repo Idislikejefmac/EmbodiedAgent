@@ -257,6 +257,10 @@ VAD_MODEL_MAX_BYTES = 16 * 1024**2  # the Silero ONNX model file (2.2 MB); a lar
 VAD_WHEEL_MAX_BYTES = 32 * 1024**2  # the pinned silero-vad wheel (7.2 MB) the fetch tool extracts the model from.
 VAD_LOCK_MAX_BYTES = 16 * 1024  # data/models/vad/lock.json, checked before it is parsed.
 
+# Face models (docs/faces.md): the pinned OpenCV Zoo files YuNet and SFace, fetched once by tools/fetch_face_models.py.
+FACE_MODEL_MAX_BYTES = 64 * 1024**2  # one face model file (the largest, SFace, is 38.7 MB); a larger file is refused unread.
+FACE_LOCK_MAX_BYTES = 16 * 1024  # data/models/face/lock.json, checked before it is parsed.
+
 # Speech to text: vocabulary hints and the per-utterance retry (P2-04 steps 7 and 8, docs/stt.md "Vocabulary hints").
 STT_HINTS_MAX = 50  # hints passed to the engine for one decode (names and places); a longer list is refused, not trimmed.
 STT_HINT_MAX_CHARS = 40  # one hint: a name or a place, one to STT_HINT_MAX_WORDS words.
@@ -317,3 +321,16 @@ OWN_VOICE_LINES_KEPT = 64  # spoken lines held for the guard at most (in memory 
 UTTERANCE_ID_MAX_CHARS = 64  # an utterance id the brain makes (for the body's speech or speech to text) is cut to this
 #   (the protocol's and speech to text's limit for an id).
 SIM_SPEECH_START_MS = 40.0  # the sim body's default delay before a line starts "playing".
+
+# ---- A.5 camera stills (P1-01; DEC-054 and DEC-016, answered 13 Dec 2026). The body's own capture limits (2 Hz,
+# JPEG quality 80) live in Limits.kt; tests pin the shared ones. -----------------------------------------------------
+CAPTURE_READY_MS_MAX = 60_000  # the largest `image.ready_ms` the schema accepts (the body's command-to-JPEG time). Kt.
+CAPTURE_TIMEOUT_S = 5.0  # the brain waits this long for the `image` answering a capture_image command. Provisional.
+CAPTURE_READY_P50_MAX_MS = 150  # capture-to-ready median the acceptance run must stay under (DEC-054).
+CAPTURE_READY_P95_MAX_MS = 250  # ... and its 95th percentile (DEC-054; Provisional).
+UNSOLICITED_IMAGES_PER_MIN_MAX = 10  # images no pending capture_image asked for, per minute, before the link is closed (DEC-054).
+MAX_IMAGE_DIM_PX = 4096  # the media gate's largest JPEG width or height (doc 20 section 2.8; the wire allows 8,192). Provisional.
+MAX_IMAGE_PIXELS = 4096 * 4096  # ... and width times height (a decompression bomb declares huge dimensions). Provisional.
+JPEG_SEGMENTS_MAX = 512  # marker segments the media gate walks in one JPEG before refusing it. Provisional.
+CAPTURE_CHECK_MAX_S = 1_800  # `capture-check --seconds`: the card's acceptance run is 5 minutes.
+CAPTURE_CHECK_RATE_HZ_MAX = 2.0  # `capture-check --rate`: the body's own limit, 2 Hz (Limits.kt CAPTURE_MIN_INTERVAL_MS, 500 ms).
