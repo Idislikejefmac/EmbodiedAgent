@@ -35,13 +35,13 @@ from pathlib import Path, PurePosixPath
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:  # run as `python tools/migrate.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from brain.limits import (ARCHIVE_MAX_BYTES, ARCHIVE_MEMBERS_MAX, ARCHIVE_UNPACKED_MAX_BYTES,  # noqa: E402
                           PASSPHRASE_MIN_CHARS, SCRYPT_LOG_N)
+from brain.vault import derive_key  # noqa: E402
 
 MAGIC = b"EAMIG2"
 ITEMS = ("data", ".env", "config.toml")
@@ -49,19 +49,24 @@ MIN_PASSPHRASE = PASSPHRASE_MIN_CHARS  # older name, kept for callers
 HEADER_LEN = len(MAGIC) + 1 + 16 + 12  # magic, log2(N), salt, nonce
 TAG_LEN = 16  # AES-GCM tag
 
-# Deletion records (H-33, doc 00 section 16). TODO(P3-01, P4-08): the identity and memory stores will keep
-# their own deletion log outside the restorable set and re-apply it before the brain starts; until then
-# this is the hook: one path per line, relative to the destination (for example `data/people/ann`), '#'
+# Deletion records (H-33, doc 00 section 16). The person registry (P3-01) keeps its own: IDENTITY_TOMBSTONES, keyed
+# hashes of purged person_ids, which the registry re-applies when it is next opened; restore merges it (a union) and
+# never replaces it, so an older registry file in an archive cannot bring a purged person back. TODO(P4-08): the
+# memory store. DELETION_LOG is the path hook: one path per line, relative to the destination (for example `data/people/ann`), '#'
 # for comments. Restore skips every archive entry at or under a listed path, so data deleted after the
 # archive was made is not brought back, and the destination's log is kept (the archive's copy is merged).
 DELETION_LOG = "data/deletions.log"
 DELETION_LOG_MAX_BYTES = 1024 * 1024  # a log larger than this is refused rather than half-read
+IDENTITY_TOMBSTONES = "data/identity/deletions.keyed"  # brain/identity/registry.py TOMBSTONES_NAME
+MERGED_LOGS = (DELETION_LOG, IDENTITY_TOMBSTONES)  # restore merges these line by line, never overwrites them
+
+
+def _norm(name: str) -> str:
+    return name.replace("\\", "/").strip("/")
 
 
 def _key(passphrase: str, salt: bytes, log_n: int) -> bytes:
-    return Scrypt(salt=salt, length=32, n=2**log_n, r=8, p=1).derive(
-        passphrase.encode("utf-8")
-    )
+    return derive_key(passphrase, salt, log_n)  # the shared vault's derivation (brain/vault.py)
 
 
 def _refuse_links(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -232,26 +237,28 @@ def restore_data(archive: Path, dest: Path, passphrase: str, *, force: bool = Fa
     payload = decrypt_archive(archive, passphrase)
     dest_resolved = dest.resolve()
     deletions = _read_deletions(dest / DELETION_LOG)
+    held = {log: _read_deletions(dest / log) for log in MERGED_LOGS}  # the destination's own, kept and merged
     try:
         with _open_payload(payload) as tar:
             members = list(_scan(tar, dest_resolved))  # every check passes before anything is written
             keep = [m for m in members if not deleted_by_record(m.name, deletions)
-                    and not (deletions and m.name.replace("\\", "/").strip("/") == DELETION_LOG)]
+                    and not (_norm(m.name) in held and held[_norm(m.name)])]
             overwritten = [m.name for m in keep if not m.isdir() and (dest_resolved / m.name).exists()]
             if on_replace is not None:
                 for name in overwritten:
                     on_replace(name)
             dest.mkdir(parents=True, exist_ok=True)
             tar.extractall(dest, members=keep, filter="data")
-            archived_log = next((m for m in members if m.name.replace("\\", "/").strip("/") == DELETION_LOG
-                                 and m.isreg()), None)
-            if deletions and archived_log is not None:  # merge, never lose a newer record
-                f = tar.extractfile(archived_log)
+            for log, mine in held.items():
+                archived_log = next((m for m in members if _norm(m.name) == log and m.isreg()), None)
+                if not mine or archived_log is None:
+                    continue
+                f = tar.extractfile(archived_log)  # merge, never lose a newer record
                 older = set() if f is None else {ln.strip() for ln in f.read(DELETION_LOG_MAX_BYTES).decode(
                     "utf-8", "replace").splitlines() if ln.strip() and not ln.lstrip().startswith("#")}
-                extra = sorted(older - deletions)
+                extra = sorted(older - mine)
                 if extra:
-                    with open(dest / DELETION_LOG, "a", encoding="utf-8") as out:
+                    with open(dest / log, "a", encoding="utf-8") as out:
                         out.write("".join(f"{e}\n" for e in extra))
             return sorted({m.name.split("/")[0] for m in keep})
     except _TAR_ERRORS as exc:

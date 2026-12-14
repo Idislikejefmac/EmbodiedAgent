@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import importlib
 import json
 import math
 import os
@@ -206,7 +205,8 @@ class FaceEngine(Protocol):
 def import_cv2() -> Any:
     """OpenCV, imported only when needed so the brain starts without it."""
     try:
-        return importlib.import_module("cv2")
+        import cv2  # optional dependency: imported here, inside the function, so the brain starts without it
+        return cv2
     except ImportError:
         raise FaceCheckError(OPENCV_HINT) from None
 

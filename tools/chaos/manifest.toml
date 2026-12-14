@@ -617,6 +617,18 @@ entry = [
   { id = "cli_arg.brain.face-check.--wait", kind = "cli_arg", card = "P3-02", boundary = "B11" },
   { id = "cli_arg.brain.face-check.--threshold", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a number -1 to 1" },
   { id = "cli_arg.brain.face-check.--seed-check", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a flag" },
+  # ---- P3-01 (13 Dec 2026): the person registry, console only (docs/privacy.md) ----
+  { id = "cli_command.brain.people", kind = "cli_command", card = "P3-01", boundary = "B11", note = "console only; asks for the registry passphrase with getpass" },
+  { id = "cli_arg.brain.people.--profile", kind = "cli_arg", card = "P3-01", boundary = "B11" },
+  { id = "cli_arg.brain.people.action", kind = "cli_arg", card = "P3-01", boundary = "B11", note = "a choice of nine words; argparse refuses anything else; names pass PersonName, ids are looked up, never used as paths" },
+  { id = "file_site.brain/identity/console.py:people", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/identity/registry.py:Registry.create", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/identity/registry.py:_read_store", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/identity/registry.py:_write_store", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/identity/registry.py:_Lock.__init__", kind = "file_site", card = "P3-01", boundary = "B10", note = "an empty lock file held with an OS lock" },
+  { id = "file_site.brain/identity/registry.py:_append_tombstone", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/identity/registry.py:_read_tombstones", kind = "file_site", card = "P3-01", boundary = "B10" },
+  { id = "file_site.brain/vault.py:Sealer.for_blob", kind = "file_site", card = "P3-01", boundary = "B10", note = "bytes only; flagged by name (open), touches no file" },
   { id = "file_site.brain/vision/facecheck.py:_read_json", kind = "file_site", card = "P3-02", boundary = "B10" },
 ]
 
@@ -856,6 +868,11 @@ reason = "the Silero model store (size caps, pinned SHA-256, wheel extraction, l
 ids = ["file_site.brain/vision/facecheck.py:*"]
 card = "P3-02"
 reason = "face-check's read-only seed reader (no link, lstat first, size-capped before it is read, refuses links, odd file names, a wrong person, bad base64, non-unit or non-finite vectors, too many people or vectors) is covered by tests/test_face_check.py; a development test before P3-01 to P3-04, no chaos experiment"
+
+[[exempt]]
+ids = ["file_site.brain/identity/registry.py:*", "file_site.brain/identity/console.py:*", "file_site.brain/vault.py:*"]
+card = "P3-01"
+reason = "the encrypted person registry (lstat first, size-capped before it is read, refuses links, header and key cost checked before scrypt, AES-GCM tag, schema version and integrity check, atomic replace) is covered by tests/test_identity_registry.py, including changed bytes, truncation, a wrong passphrase and an oversized file; no chaos experiment yet"
 
 [[exempt]]
 ids = ["file_site.brain/vision/facemodel.py:*"]

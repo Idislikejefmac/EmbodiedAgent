@@ -133,6 +133,7 @@ old turns and pictures upsets the API's history check is unconfirmed (check at G
 | `docs/tts.md` | Replies spoken a sentence at a time, cancel, playback timing, `tts-check` | Voice work |
 | `docs/faces.md` | Face models (YuNet, SFace): fetch command, pins, OpenCV | Face work |
 | `docs/profiles.md` | Per-person setups | Profile work |
+| `docs/privacy.md`, `docs/licences.md` | What the person registry stores, consent script, delete path; model licences | Identity work, before enrolling anyone |
 | `docs/cost-estimate.md`, `API-KEY-SETUP.md` | Cost model, caps, API key | Spend and keys |
 | `docs/migration.md` | Moving off this laptop | Migration |
 | `docs/audits/` | Independent audit reports and the fix reports that answer them | Reworking audited code |

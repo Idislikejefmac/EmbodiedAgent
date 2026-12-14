@@ -271,5 +271,7 @@ ENTRY_EXEMPT: dict[str, str] = {
     "cli_command.brain.watch": "the read-only viewer of the event files; events of its own would feed itself",
     "cli_command.brain.profile": "creates, lists or shows profile folders under profiles/; it decides nothing at run time and the files are its record",
     "cli_command.brain.health": "prints data/health.json; reads only, decides nothing",
+    "cli_command.brain.people": "the person registry at the console: deliberately no events, so no name or person_id reaches the log files; the encrypted registry's own deletion record is its trace (P3-01)",
+    "cli_command.brain.face-check": "laptop-only check of the face models on live stills: prints its own report, saves nothing and emits no events, so no face score reaches the log files",
     "cli_command.migrate.*": "tools/migrate.py is a separate offline tool with its own report, not the running brain",
 }

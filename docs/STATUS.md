@@ -79,14 +79,14 @@ Update it whenever a session ends with the state changed.
   tail is kept; speech that begins while the button is held is cut off too; the own-voice guard's new rule (7 words or
   more and 0.85 of letters shared) never drops short replies, with its measured table in [`vad.md`](vad.md); Windows'
   refused port has its own message. No Kotlin changed. Checks after the last code change: full pytest 3,120 passed, 7 skipped, 29 deselected, 2 expected failures, 0 failed; mypy clean (93 files); quick chaos PASS (41.6 s, over its 30 s budget as before). Android not rebuilt (no Kotlin change). Full chaos not run.
-- **13 Dec: P1-01 (camera stills) is built, uncommitted, not yet tried on the phone.** Phone: a "Camera" screen
+- **13 Dec: P1-01 (camera stills) is built, committed, and accepted on the phone (about 15:45, back camera: 291 of 301 stills, the 10 misses all while the Camera screen was closed, one of them closed by accident; capture to ready median 42 ms, p95 68 ms; tracking ok after ARCore's 29 s start; full record in the plan's P1-01).** Phone: a "Camera" screen
   (ARCore preview; stills only while it is open, else `busy`), 2 Hz and one-at-a-time limits, pixels turned upright,
   shrunk never enlarged, JPEG 80, metadata stripped, pose and tracking from the same frame, `ready_ms`, a dropped still
   answered `busy`. Brain: `LinkBody.capture_image`, the media gate `brain/vision/jpeg.py` (structure only, no decode),
   unsolicited images counted and the link closed past 10 a minute, `capture-check`. Stills are kept in memory only.
   No picture reaches the model: `Agent(approve_picture=)` defaults to withholding every picture (also `/look`) until
-  P1-02's console approval. Prerequisites (1) and (2) were already built in P0-05; (3) is P1-05. Owed: install the
-  new build and run `capture-check --body phone --seconds 300 --rate 1 --wait 300`. Checks: full pytest 3,195
+  P1-02's console approval. Prerequisites (1) and (2) were already built in P0-05; (3) is P1-05. Phone run done
+  (above). Checks: full pytest 3,195
   passed, 4 failed (one unmarked `except Exception`, now marked; those 4 rerun and pass, the full run was not
   repeated); mypy clean (96 files); quick chaos PASS (39 s, over budget as before); Android unit tests (17 new),
   both lints (0 errors) and the debug build passed. Full chaos not run.
@@ -105,9 +105,8 @@ Update it whenever a session ends with the state changed.
   has no pose or tracking. Uncommitted. Android tests, lints and build passed; mypy clean; quick chaos PASS (facemodel.py
   exempted in the manifest). **Front-camera `capture-check` on the phone, 13 Dec about 13:10:** 253 of 253 requests after
   the Camera screen opened gave a still (the 48 before it were refused `busy`, so the tool printed PROBLEM); capture to
-  ready median 52 ms, p95 72 ms, max 618 ms; round trip on the brain median 209 ms, p95 346 ms; 480x640. Owed: the same
-  run on the back camera (tracking), and a shorter Talk button so the buttons under it show (Jeff: the scroll was not
-  obvious).
+  ready median 52 ms, p95 72 ms, max 618 ms; round trip on the brain median 209 ms, p95 346 ms; 480x640. The back-camera
+  run and the shorter Talk button followed the same day (above and below).
 
 - **13 Dec, about 13:40: `face-check` (Jeff: "face test: yes") built and tried on the phone, front camera.** A
   laptop-only test before P3-01 to P3-04 (`brain/vision/facecheck.py`, 28 tests, [`faces.md`](faces.md)); saves
@@ -115,11 +114,27 @@ Update it whenever a session ends with the state changed.
   0.72 (Syd under 0.31); Syd ("yes, that was Syd") 0.52 to 0.72, Jeff under 0.31; with both in view, Jeff 0.37 to
   0.54 (2 "unknown" at 0.33 and 0.35). No wrong name in 58 faces; the max, mean and top-5 rules agreed on all 58.
   Detection 9 ms, embedding 5 ms. Third run (distance, angles, back camera for a while, Jeff's cat Sushi in view):
-  faces under 40 px (about 2 m and more) are skipped; turned away scores 0.37 to 0.41 or "unknown". **A likely false
+  faces under 40 px (about 2 m and more) are skipped; turned away scores 0.37 to 0.41 or "unknown". **A false
   match:** at 16 to 18 s a face was named Syd by the max rule (0.55, 0.51) while its mean score was 0.00 and 0.12 and
-  top-5 0.26 and 0.30: probably Sushi (not confirmed). So the max rule alone is not safe; P3-04 should use the mean or
-  top-5 score with a margin. Also built and installed: shorter Talk button, Camera button under Save and connect
-  (Jeff: "That's better"), Stop camera, camera closes when the laptop disconnects. All uncommitted.
+  top-5 0.26 and 0.30. Jeff, 13 Dec: Syd was not in the third run (only at the end of the first and the start of the
+  second), Jeff was in all three, and not Sushi ("a cat, so not a human"). So the max rule gave a wrong name; the
+  face was most likely Jeff's at an angle (not confirmed; nothing is saved). The max rule alone is not safe; P3-04
+  should use the mean or top-5 score with a margin. Also built: shorter Talk button, Camera button under Save and
+  connect (Jeff: "That's better"), Stop camera, camera closes when the laptop disconnects. Committed as `131ac84`.
+
+- **13 Dec, about 17:10: P3-01 (person registry) is built, uncommitted** (Jeff: "faces next", "face key: passphrase",
+  "people rules: as recommended", "home: Arizona, USA"; `testing/DECISIONS.md`). `python -m brain people ...` at the
+  console only; SQLite in memory saved as one encrypted file `data/identity/registry.vault` (scrypt from a passphrase
+  typed at the laptop, never stored; AES-256-GCM, `brain/vault.py`, shared with `tools/migrate.py`); consent gate;
+  staged delete, restore, console purge, day-31 purge on the next open with a clock-jump question; pause by anyone
+  (DEC-004); keyed-hash deletion records kept outside the vault so a restore cannot bring a purged person back
+  (except onto a fresh machine; documented). No photographs. [`privacy.md`](privacy.md) and [`licences.md`](licences.md)
+  for Jeff to read (licence pages not re-read; OpenCV's written from memory). A Fable review found 1 high, 3 medium,
+  4 low; all fixed with tests. The plan's command-boundary row for staged delete is now console only (DEC-004). Also
+  fixed the two older face-check test failures. Checks after the last change: full pytest 3,358 passed, 0 failed,
+  7 skipped, 29 deselected, 2 expected failures; mypy clean (99 files); quick chaos PASS (40.7 s). No registry exists
+  yet: Jeff sets the passphrase on the first `people add`. Next: P3-02 (face service), then P3-03 (enrol from digiKam
+  and the camera).
 
 ## Next, in order
 
@@ -133,7 +148,7 @@ Update it whenever a session ends with the state changed.
    time ("look: ask me each time", 13 Dec). Temporary pictures: deleted after 10 min or at session end,
    face pictures once embedded ("picture keep: as recommended", 13 Dec). A picture with a person may be offered;
    Jeff's console approval of the exact picture is the only gate ("people: my approval is enough", 13 Dec). The image media gate is built in P1-01 (`brain/vision/jpeg.py`); H-17 (`quiet` tool class) is due before G2.
-3. P1-01 built (phone try owed, above); then P1-02 to P1-05 (gate G2), as in the plan's implementation order.
+3. P1-01 accepted on the phone 13 Dec; then P1-02 to P1-05 (gate G2), as in the plan's implementation order.
 
 ## Built
 
@@ -147,7 +162,8 @@ Update it whenever a session ends with the state changed.
 | X-01 chaos harness | Stages 1a and 1b; `tests/trace_map.toml` says in progress | [`chaos.md`](chaos.md) |
 | X-02 live trace and crash barrier | Built | [`observability.md`](observability.md) |
 | Profiles | Built | [`profiles.md`](profiles.md) |
-| P1-01 camera stills (Camera screen, capture_image, media gate, `capture-check`) | Built 13 Dec on the laptop; phone acceptance run owed | [`../protocol/v0.md`](../protocol/v0.md) section 4.6 |
+| P1-01 camera stills (Camera screen, capture_image, media gate, `capture-check`) | Built 13 Dec; accepted on the phone 13 Dec (back and front camera) | [`../protocol/v0.md`](../protocol/v0.md) section 4.6 |
+| P3-01 person registry, consent, encrypted store | Built 13 Dec, reviewed and fixed; uncommitted | [`privacy.md`](privacy.md) |
 | P2-02 microphone over the link | Built 6 Dec; owed items in "Now" | [`../protocol/v0.md`](../protocol/v0.md) section 4.7 |
 | P2-03 segmenter (Silero VAD on onnxruntime, push-to-talk and hands-free) | Built 6 Dec; G3 GO 6 Dec | [`vad.md`](vad.md), [`gates/G3.md`](gates/G3.md) |
 | P2-05 text to speech, sentence streaming, cancel (with P2-01's stop and playback events) | Built 6 Dec; passed on the phone 13 Dec | [`tts.md`](tts.md) |

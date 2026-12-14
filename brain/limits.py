@@ -344,3 +344,21 @@ MAX_IMAGE_PIXELS = 4096 * 4096  # ... and width times height (a decompression bo
 JPEG_SEGMENTS_MAX = 512  # marker segments the media gate walks in one JPEG before refusing it. Provisional.
 CAPTURE_CHECK_MAX_S = 1_800  # `capture-check --seconds`: the card's acceptance run is 5 minutes.
 CAPTURE_CHECK_RATE_HZ_MAX = 2.0  # `capture-check --rate`: the body's own limit, 2 Hz (Limits.kt CAPTURE_MIN_INTERVAL_MS, 500 ms).
+
+# ---- A.9 the person registry (P3-01; docs/privacy.md; DEC-001, DEC-003, DEC-004, DEC-017, DEC-022 answered 13 Dec
+# 2026). The registry's key comes from SCRYPT_LOG_N and PASSPHRASE_MIN_CHARS above (the shared vault). ----------------
+PERSONS_MAX = 32  # people the registry holds, quarantined ones included (a household, not a database). Provisional.
+TEMPLATES_PER_PERSON_MAX = 1_000  # face templates, and separately voice templates, per person (the digiKam seed holds
+#   about 400 to 450 face vectors each for two people). Provisional.
+TEMPLATE_DIM_MAX = 1_024  # floats in one template (SFace gives 128). Provisional.
+TEMPLATE_FIELD_MAX_CHARS = 120  # model name, model version, capture conditions or source of a template. Provisional.
+CONSENT_FIELD_MAX_CHARS = 80  # a consent row's witness or recorder text. Provisional.
+QUARANTINE_DAYS = 30  # a staged delete can be restored for this many days; on day 31 it is purged for good at the next
+#   opening of the registry (DEC-003). Plan, Command boundary.
+CLOCK_JUMP_MAX_DAYS = 7  # the wall date moved forward more than this since the registry was last saved: due purges
+#   wait for a yes at the console first (DEC-003). Provisional.
+IDENTITY_STORE_MAX_BYTES = 256 * 1024**2  # the encrypted registry file; a larger one is refused before it is read.
+#   Provisional (32 people x 2 kinds x 1,000 x 1,024 float32 is 256 MiB at the outside).
+DELETION_RECORDS_MAX = 10_000  # rows kept in the registry's own deletion record. Provisional.
+TOMBSTONES_MAX_BYTES = 4 * 1024**2  # the separate file of purged ids' keyed hashes (65 bytes a line); a larger one is
+#   refused before it is read. Provisional.

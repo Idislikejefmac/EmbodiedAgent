@@ -17,20 +17,19 @@ changed since (section 5). Window colour: purple (remind Jeff: "Type: /color pur
 
 The face test (`face-check`) is done on the phone (results in STATUS). Jeff left at about 13:50. Next, when he is
 back, in this order:
-1. Ask Jeff whether the face named Syd at 16 to 18 s of the third face-check run was his cat Sushi (he said Sushi
-   was in view; the max rule said Syd 0.55, the mean rule 0.00). Record his answer in STATUS.
-2. Ask `commit` for the work since `768e381` (or he may say it). A first `git commit` attempt this session was
-   blocked by the auto-mode classifier (family names in DECISIONS.md); Jeff approved it then. Expect the same.
-3. P1-01 sign-off: the back-camera `capture-check` (`--body phone --seconds 300 --rate 1 --wait 300`, Camera screen on
+1. Done 13 Dec 14:25: Syd was not in the third run and it was not Sushi (Jeff), so the max rule named the wrong
+   person; recorded in STATUS.
+2. Committed and pushed as `131ac84` (Jeff: "commit the work since 12:30").
+3. Done 13 Dec 15:45 (STATUS, plan P1-01). Was: P1-01 sign-off: the back-camera `capture-check` (`--body phone --seconds 300 --rate 1 --wait 300`, Camera screen on
    back, phone turned once). Pass: every capture a still, capture-to-ready p50 < 150 ms, p95 < 250 ms, tracking ok.
    Then record in STATUS and the plan's P1-01.
-4. Face cards P3-01 to P3-04 (Jeff: "faces may start before G2"), built on face-check's findings: P3-04 should use
+4. P3-01 DONE 13 Dec 17:10 (built, Fable-reviewed, fixed, full pytest green; STATUS). Next P3-02, P3-03, P3-04. Jeff answered "faces next", "face key: passphrase", "people rules: as recommended", "home: Arizona, USA" (all in questions.html). Face cards P3-01 to P3-04 (Jeff: "faces may start before G2"), built on face-check's findings: P3-04 should use
    the mean or top-5 score with a margin, not the max alone.
 
 ## 4. Running or in flight
 
 Nothing running. The third face-check run finished at about 13:51: 84 stills, 55 faces, 46 checked (9 too small),
-named Jeff 42, Syd 2 (the likely Sushi), unknown 2; the three rules agreed on 43 of 46. Port 8765 is free.
+named Jeff 42, Syd 2 (wrong: Syd was not there), unknown 2; the three rules agreed on 43 of 46. Port 8765 is free.
 
 ## 5. Uncommitted changes (since 768e381)
 
@@ -67,8 +66,7 @@ tracking keys; old messages without `camera` refused.
 
 ## 8. Open questions
 
-- For Jeff: was the 16 to 18 s "Syd" in the third face-check run Sushi the cat? (No line to type; ask.)
-- For Jeff: `commit` for the work since 768e381.
+None.
 
 ## 9. Checks
 

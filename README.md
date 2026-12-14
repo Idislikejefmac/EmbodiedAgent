@@ -105,6 +105,7 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 .\.venv\Scripts\python -m brain tts-check --body phone --listen   # the same, and counts what the microphone picks up of the body's own voice (docs/vad.md "Echo handling")
 .\.venv\Scripts\python -m brain capture-check                    # SimBody's camera, 60 s at 1 Hz: stills, capture-to-ready time, tracking
 .\.venv\Scripts\python -m brain capture-check --body phone --seconds 300 --rate 1   # card P1-01's acceptance run (open the app's Camera screen first)
+.\.venv\Scripts\python -m brain face-check --body phone --seconds 60 --rate 1   # faces in the stills matched against the digiKam seed (laptop only, saves nothing; docs/faces.md)
 ```
 
 `--body phone` starts the brain's server itself and waits for the phone: open the app and tap "Save and connect" each time, because the link stops when the check ends. The audio is measured in memory and nothing is written to disk (recordings wait for an encrypted store, DEC-023). Exit 0 means audio arrived and was not pure silence (and, with `--transcribe`, that the speech model ran); the loss figure is printed for you to read against the limit, it does not change the exit code.

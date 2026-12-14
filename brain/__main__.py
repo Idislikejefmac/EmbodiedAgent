@@ -1,10 +1,12 @@
 """python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check|
-capture-check].
+capture-check|face-check|people].
 
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
 (config.toml, .env, data/, and its own link token); keys come only from that .env (docs/profiles.md).
 profile: create NAME | list | show NAME (a person's own setup folder).
+people: the person registry, console only (docs/privacy.md): list | add NAME | consent ID | pause ID | resume ID |
+    delete ID | restore ID | quarantine | purge ID. Asks for the registry passphrase (never stored).
 chat: the agent loop (card P0-07) with a typed console: SimBody and a scripted model by default; --as-app feeds
     the lines as APP-channel turns; --live uses the real model API (key, consent flag and spend caps required).
 serve: run the protocol v0 WebSocket server (and keep the phone link up unless --no-phone-link), under the
@@ -1071,6 +1073,9 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                     help=f"cosine (max rule) below which a face is unknown; default {FACE_MATCH_COSINE_MIN}")
     fc.add_argument("--seed-check", action="store_true",
                     help="no camera: how tight the seed clusters are (own mean, pairwise, cross-person, leave one out)")
+    from .identity.console import add_parser as add_people_parser
+
+    add_people_parser(sub)
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -1239,6 +1244,10 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return capture_check(args, config)
     if args.cmd == "face-check":
         return face_check(args, config)
+    if args.cmd == "people":
+        from .identity.console import people
+
+        return people(args, data_dir(config) / "identity")
     return info(config)
 
 

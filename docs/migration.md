@@ -32,7 +32,7 @@ Check that the brain starts and reports the same keys as before.
 
 ## 3. The registry encryption key
 
-From card P3-01 the registry key lives in the Windows credential store of the machine that created it, not in `data/`. The archive does not contain it. Before returning the laptop either export the key to your own safe storage and import it on the new machine, or re-enroll people on the new machine (a few minutes each). This section is filled in properly when P3-01 is built.
+The person registry (card P3-01, built 13 Dec 2026) is `data/identity/registry.vault`, encrypted with a key made from a passphrase typed at the console (DEC-022); the key is stored nowhere, so the archive carries the encrypted file and the new machine opens it with the same passphrase. Without the passphrase the registry cannot be opened; people are enrolled again (a few minutes each). `data/identity/deletions.keyed` (keyed hashes of purged ids, no names) is merged, not replaced, by `restore`, so an older archive does not bring a purged person back; restoring onto a fresh machine has no newer copy of that file to merge, so delete old archives after a purge.
 
 ## 4. Secure-delete checklist for the old machine
 
@@ -42,7 +42,7 @@ From card P3-01 the registry key lives in the Windows credential store of the ma
 - [ ] Delete `%LOCALAPPDATA%\EmbodiedAgent` (link tokens, including every profile's).
 - [ ] Empty the Recycle Bin.
 - [ ] Overwrite the freed space: `cipher /w:C:\jeffsource` (takes a while). On an SSD this is not a reliable wipe, because the drive remaps blocks. The real protection is BitLocker disk encryption plus the company's own device wipe on return, so treat this step as a courtesy and rely on the next item for anything secret.
-- [ ] Remove the registry key from the Windows credential store (Control Panel, Credential Manager, Windows Credentials) once the P3-01 key exists.
+- [ ] Nothing to remove from the Windows credential store for the person registry: its key comes from a passphrase and is never stored (DEC-022).
 - [ ] Remove saved Git and GitHub credentials, and sign out of GitHub on this machine.
 - [ ] Remove the phone pairing for wireless debugging from this machine (phone: Developer options, Wireless debugging, Paired devices, forget this computer).
 - [ ] Remove any API keys that were stored in the environment or `.env`, and rotate the Anthropic key regardless, since an SSD may keep remnants.
