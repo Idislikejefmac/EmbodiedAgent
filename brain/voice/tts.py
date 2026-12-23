@@ -439,6 +439,7 @@ class SentenceSpeech(TtsEngine):
         self.on_line = on_line
         self.on_cancel = on_cancel
         self.on_reply_end = on_reply_end
+        self.on_first_sent: Callable[[str, int], None] | None = None  # (reply id, when), for the latency marks (P2-06)
         self.queue_max = queue_max
         self._splitter = SentenceSplitter(max_chars)
         self._reply: _Reply | None = None
@@ -711,6 +712,11 @@ class SentenceSpeech(TtsEngine):
                      chars=len(text), ok=False, level="WARNING")
             return
         r.said += 1
+        if r.said == 1 and self.on_first_sent is not None:
+            try:
+                self.on_first_sent(r.reply_id, t_send)
+            except Exception as e:  # broad-except: a listener must never break speech
+                log.info("on_first_sent failed (%s)", type(e).__name__)
         start_est = max(t_send, self._last_expected_end_us)
         expected = start_est + int((TTS_EST_SLACK_S + TTS_EST_S_PER_CHAR * len(text)) * 1e6)
         self._last_expected_end_us = expected

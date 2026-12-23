@@ -15,7 +15,7 @@ import pytest
 
 from brain.limits import (OBS_DISK_LOW_BYTES, OBS_DISK_MIN_BYTES, OBS_HEALTH_FILE_MAX_BYTES, OBS_HEALTH_INTERVAL_S,
                           OBS_HEALTH_STALE_S, OBS_VIEW_LINE_MAX_BYTES, OBS_VIEW_POLL_S, STATE_FILE_MAX_BYTES,
-                          STATE_PENDING_MAX, STATE_QUARANTINE_KEPT)
+                          STATE_PENDING_MAX, STATE_QUARANTINE_KEPT, STATE_READ_RETRY_S, STATE_READ_TRIES)
 from brain.obs import health as H
 from brain.obs.events import correlate
 from brain.obs.health import HealthBoard, format_panel, read_snapshot, write_snapshot
@@ -326,6 +326,51 @@ def test_a_corrupt_state_file_is_quarantined_and_defaults_used(tmp_path: Path, r
     assert s.load() == BrainState()
     assert [t for t, _ in ev] == ["state.quarantined"]
     assert not (tmp_path / "state.json").exists() and len(list(tmp_path.glob("state.corrupt-*.json"))) == 1
+
+
+@pytest.mark.parametrize("failures", [1, STATE_READ_TRIES - 1, STATE_READ_TRIES])
+def test_a_file_that_cannot_be_read_for_a_moment_is_retried_and_never_moved(tmp_path: Path, failures: int,
+                                                                            monkeypatch: pytest.MonkeyPatch):
+    s, _ = _store(tmp_path)
+    s.load()
+    s.update(starts=5)
+    assert s.save()
+    before = (tmp_path / "state.json").read_bytes()
+    from brain.obs import state as S
+    real, calls, waits = S.read_capped, [], []
+
+    def held(path: Path, cap: int) -> object:
+        calls.append(1)
+        return (None, "unreadable (Permission denied)") if len(calls) <= failures else real(path, cap)
+
+    monkeypatch.setattr(S, "read_capped", held)
+    monkeypatch.setattr(S.time, "sleep", waits.append)
+    s2, ev = _store(tmp_path)
+    s2.load()
+    assert set(waits) == {STATE_READ_RETRY_S} and len(calls) <= STATE_READ_TRIES
+    assert not list(tmp_path.glob("state.corrupt-*.json"))
+    if failures < STATE_READ_TRIES:
+        assert s2.state.starts == 5 and ev[0][0] == "state.loaded" and not s2.spend_unknown and s2.save()
+    else:
+        assert [t for t, _ in ev] == ["state.unreadable"] and s2.state == BrainState() and s2.spend_unknown
+        assert s2.save() is False and (tmp_path / "state.json").read_bytes() == before
+
+
+def test_a_folder_in_the_files_place_is_quarantined_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from brain.obs import state as S
+    waits: list[float] = []
+    monkeypatch.setattr(S.time, "sleep", waits.append)
+    (tmp_path / "state.json").mkdir()
+    s, ev = _store(tmp_path)
+    s.load()
+    assert [t for t, _ in ev] == ["state.quarantined"] and waits == [] and s.spend_unknown
+    assert not (tmp_path / "state.json").exists() and s.save()
+
+
+def test_a_real_read_error_is_told_from_a_missing_file(tmp_path: Path):
+    from brain.obs.files import UNREADABLE, read_capped
+    assert read_capped(tmp_path, 10)[1].startswith(UNREADABLE)  # a folder: the system refuses to open it as a file
+    assert read_capped(tmp_path / "none", 10) == (None, "missing")
 
 
 def test_a_kill_during_save_leaves_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -5,15 +5,18 @@
 
 The wiring of `mic-check --reply` with the real model of `chat --live`: push-to-talk segmenter -> local speech to text ->
 agent loop -> replies streamed to the body a sentence at a time; a press while it talks (or thinks) stops it. It runs until
-Ctrl+C, or TALK_MAX_S. A body that goes away and comes back is listened to again.
+Ctrl+C, `/quit` typed here, or TALK_MAX_S. A body that goes away and comes back is listened to again.
 
 Words are never answered over the person's next ones: if the button went down again before their answer began, they are
 held and joined to the next utterance, one model call for both.
 
 Every safeguard is the agent loop's own and unchanged: `chat.live_model`'s start checks, the persisted spend guard, the
-egress guard, the tool allowlist (what is spoken is APP-channel content) and pictures withheld (no approval is wired).
+egress guard, the tool allowlist (what is spoken is APP-channel content) and no picture without approval at this console.
 Audio is never written. With `[logging] full_prompts` the words go to the private prompt capture, as in `chat --live`.
 Each turn's times are printed and emitted as `turn.timing` (brain/agent/timing.py).
+
+The parts are put together in brain/companion.py, as for `chat`. Lines typed here are read only so that the brain can ask
+this computer a question (`Console.ask`), such as whether a picture may go to the model; typed words are not sent to the agent (`chat` does that).
 
 Body-agnostic: only the Body interface.
 """
@@ -25,20 +28,20 @@ import contextlib
 import logging
 import signal
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from . import obs
-from .agent.budget import PriceError, SpendGuard, load_prices
-from .agent.capture import PromptCapture
-from .agent.loop import Agent, AgentSettings, PromptError, TurnInput, load_household, load_system_prompt
+from .agent.budget import PriceError, speech_usage_line
+from .agent.loop import Agent, PromptError, TurnInput
 from .agent.model import ModelClient
 from .agent.scripted import StandInReplyModel
 from .agent.timing import TurnTiming, summary_lines
-from .agent.tools import InputSource, ToolRegistry
+from .agent.tools import InputSource
 from .body.base import Body, NotSupported
 from .body.types import AudioChunk
-from .chat import StartRefused, live_model, printable
+from .companion import (Companion, Console, StartRefused, build_companion, live_model, load_basics, printable,
+                        stdin_source)
 from .config import Config
 from .limits import (CONSOLE_MAX_CHARS, SEGMENT_STALL_S, TALK_CHUNK_FAILURES_MAX, TALK_MAX_S, TALK_RETRY_S,
                      TALK_STOP_WAIT_S, TALK_TIMINGS_KEPT)
@@ -47,6 +50,7 @@ from .voice.duplex import SpeakingGate, VoicePipeline, run_follow, stop_follow
 from .voice.miccheck import LiveDecoder
 from .voice.segmenter import EndReason, Segmenter, SegmentEvent, SpeechStarted, UtteranceEnded
 from .voice.stt import SttEngine
+from .vision.approval import Show
 from .voice.tts import SentenceSpeech
 
 log = logging.getLogger("brain.talk")
@@ -55,6 +59,7 @@ LIVE_CALLS_OFF = ("talk: paid model calls are switched off; set [models] allow_l
                   "them (spend is capped by [caps]), or add --stand-in to try it free")
 
 READY = "ready: hold the button, speak, let go. Ctrl+C stops"
+HELP = "typed here: /quit stops. Typed words are not sent to the agent; hold the button and speak"
 
 
 @contextlib.contextmanager
@@ -90,6 +95,7 @@ class TalkSession:
         self.gate = SpeakingGate()
         self.speech = SentenceSpeech(body, self.gate.wrap_say(agent.speak_line), on_cancel=self.gate.note_cancel,
                                      on_reply_end=self._speech_ended)
+        self.speech.on_first_sent = self._sentence_handed
         agent.speech = self.speech
         self.pipeline = VoicePipeline(seg, self.gate, self._submit, interrupt=self._interrupt, show=self._segment, out=out)
         self.decoder = LiveDecoder(engine, out=out, on_text=self.pipeline.guard(self.answer), body=body)
@@ -242,6 +248,12 @@ class TalkSession:
             self._held.pop(0)
         return " ".join([*self._held, text])
 
+    def _sentence_handed(self, reply_id: str, at_us: int) -> None:
+        for t in self._waiting:
+            if t.turn_id == reply_id:
+                t.handed_us = at_us
+                return
+
     def _speech_ended(self, reply_id: str, first_ready_us: int | None, first_audio_us: int | None) -> None:
         for t in self._waiting:
             if t.turn_id == reply_id:
@@ -281,11 +293,21 @@ class TalkSession:
             self._maybe_timed(t, final=True)
 
 
+async def _typed(console: Console, stop: asyncio.Event) -> None:
+    """What is typed while talking and answers no question. The end of input does not end the talk."""
+    async for line in console.lines():
+        words = (line or "").strip()
+        if words in ("/quit", "/exit"):
+            stop.set()
+        elif words:
+            console.out(HELP)
+
+
 async def run_talk(config: Config, body: Body, seg: Segmenter, *, stand_in: bool = False, max_s: float = TALK_MAX_S,
-                   stop: asyncio.Event | None = None, out: Callable[[str], None] = print) -> int:
-    """Check, load, connect and talk until `stop` (Ctrl+C) or `max_s`. Returns 0, 1 (no speech model) or 2 (refused)."""
-    from .agent.body_tools import register_body_tools
-    from .obs.runtime import ObsRuntime
+                   stop: asyncio.Event | None = None, lines: AsyncIterator[str | None] | None = None,
+                   out: Callable[[str], None] = print, show_picture: Show | None = None) -> int:
+    """Check, load, connect and talk until `stop` (Ctrl+C, /quit) or `max_s`. `lines`: what is typed (default:
+    standard input). `show_picture`: as in `run_chat`. Returns 0, 1 (no speech model) or 2 (refused)."""
     from .voice.hints import load_hints
     from .voice.stt import LocalWhisperEngine, SttError
 
@@ -295,20 +317,21 @@ async def run_talk(config: Config, body: Body, seg: Segmenter, *, stand_in: bool
         out(LIVE_CALLS_OFF)
         return 2
     try:
-        prompt, prices = load_system_prompt(), load_prices()
-        household = load_household(config.paths.data_dir)
+        basics = load_basics(config)
         engine = LocalWhisperEngine(config.stt, hints=load_hints(config.paths.data_dir))
     except (PromptError, PriceError, ValueError) as e:
         obs.emit("startup.refused", "talk cannot start", reason=type(e).__name__)
         out(f"talk: refused to start: {e}")
         return 2
     model: ModelClient | None = None
-    rt: ObsRuntime | None = None
+    companion: Companion | None = None
+    console: Console | None = None
+    typed: asyncio.Task[None] | None = None
     try:
         secrets: list[str] = []
         if live:
             try:
-                model, key = await live_model(config, prices)
+                model, key = await live_model(config, basics.prices)
             except StartRefused as e:
                 obs.emit("startup.refused", "the live model loop refused to start", reason="live_check")
                 out(f"talk: refused to start: {e}")
@@ -326,28 +349,31 @@ async def run_talk(config: Config, body: Body, seg: Segmenter, *, stand_in: bool
             out(f"talk: the speech model {engine.config.model} could not be loaded. Fetch it once with: python "
                 "tools/fetch_stt_model.py")
             return 1
-        data_dir = config.paths.data_dir
-        rt = ObsRuntime(data_dir, log=obs.LOG, board=obs.HEALTH, session_id="")
-        rt.start()
-        guard = SpendGuard(config.caps, prices, rt.state, persist=live)
-        guard.start()
-        capture = PromptCapture(data_dir, enabled=live and config.logging.full_prompts,
-                                max_mb=config.logging.capture_max_mb, max_days=config.logging.capture_max_days,
-                                secrets=secrets)
-        registry = ToolRegistry()
-        register_body_tools(registry, body)
-        settings = AgentSettings.from_config(config)
-        agent = Agent(registry, model, guard, settings=settings, prompt=prompt, capture=capture, filler=live,
-                      household=household)
+        companion = build_companion(config, body, basics, model, live=live, capture=live and config.logging.full_prompts,
+                                    filler=live, secrets=secrets)
+        agent, guard, settings = companion.agent, companion.guard, companion.agent.settings
+        short = companion.short
+
+        def show(text: str) -> None:
+            out(short(text))
+
         who = (f"{settings.live_model} (paid), thinking {config.models.live_thinking}" if live
                else "a STAND-IN, not the model (no call, no spend)")
-        session = TalkSession(agent, body, seg, engine, live=live, thinking=settings.live_thinking, out=out)
+        session = TalkSession(agent, body, seg, engine, live=live, thinking=settings.live_thinking, out=show)
         stop = asyncio.Event() if stop is None else stop
         with stop_on_signal(stop):
             async with body:
                 out(f"talk: {who} answers; body {body.name}; prompt capture "
-                    f"{'on (data/capture, private: it holds what you say)' if capture.enabled else 'off'}; stops by itself "
+                    f"{'on (data/capture, private: it holds what you say)' if companion.capture.enabled else 'off'}; stops by itself "
                     f"after {max_s / 3600:g} h")
+                if live:
+                    for line in guard.start_lines():
+                        out(line)
+                show(HELP)
+                console = Console(stdin_source() if lines is None else lines, out=show)
+                console.start()
+                show(companion.ask_about_pictures(console, show_picture, typed_here=lines is None))
+                typed = asyncio.create_task(_typed(console, stop))
                 follower = await run_follow(session.gate, body)
                 listener = asyncio.create_task(session.listen())
                 stopper = asyncio.create_task(stop.wait())
@@ -365,15 +391,21 @@ async def run_talk(config: Config, body: Body, seg: Segmenter, *, stand_in: bool
                     await stop_follow(follower)
         for line in summary_lines(list(session.timings), label=who):
             out(line)
+        out(speech_usage_line(session.decoder.heard_s, session.decoder.decoded, agent.spoken_chars))
         if live:
             out(f"spend: {guard.summary()}")
         return 0
     finally:
         engine.close()
-        if model is not None:
+        if typed is not None:
+            typed.cancel()
+            await asyncio.gather(typed, return_exceptions=True)
+        if console is not None:
+            await console.aclose()
+        if companion is not None:
+            await companion.aclose()
+        elif model is not None:
             await model.aclose()
-        if rt is not None:
-            rt.stop()
 
 
 __all__ = ["LIVE_CALLS_OFF", "TalkSession", "run_talk", "stop_on_signal"]

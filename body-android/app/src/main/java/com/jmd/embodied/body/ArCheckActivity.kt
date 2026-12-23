@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
+import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
@@ -22,7 +23,12 @@ class ArCheckActivity : Activity() {
             textSize = 18f
             setPadding(48, 48, 48, 48)
         }
-        setContentView(view)
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(SessionBanner(this@ArCheckActivity),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(view)
+        })
         render()
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             runCheck()

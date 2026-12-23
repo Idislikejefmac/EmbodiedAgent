@@ -1,10 +1,7 @@
 package com.jmd.embodied.body
 
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
-import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -15,6 +12,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import okio.utf8Size
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
@@ -105,6 +103,7 @@ object BrainLink {
     private var gen = 0
     private var ws: WebSocket? = null
     private var sendQueue: SendQueue? = null
+    private var socketLedger = SocketLedger()
     private var phase = Phase.OPENING
     private var helloId = 0L
     private var authId = 0L
@@ -171,6 +170,7 @@ object BrainLink {
             stopInternal("not paired with a brain: run `python -m brain pair` on the laptop", State.NOT_PAIRED)
             return@post
         }
+        Watchdog.link(ctx, true)
         val changed = host != this.host || port != this.port
         this.host = host
         this.port = port
@@ -267,6 +267,20 @@ object BrainLink {
         }
     }
 
+    /** The watchdog's reading (card P1-05), sent while connected. */
+    fun sendBattery(data: JSONObject) = post {
+        if (phase == Phase.READY) sendCritical("event", JSONObject().put("name", "battery").put("data", data))
+    }
+
+    /** The watchdog ended the session: tell the brain why, then stop exactly as the Stop button does. */
+    fun endSession(code: String, words: String) = post {
+        if (!started) return@post
+        if (phase == Phase.READY) {
+            sendCritical("event", JSONObject().put("name", "session_ended").put("data", JSONObject().put("reason", code)))
+        }
+        stopInternal(words)
+    }
+
     // ---- executor helpers: an exception in a task is logged, never silently ends the link ----
 
     private fun guarded(block: () -> Unit) = Runnable {
@@ -289,6 +303,7 @@ object BrainLink {
         lastRxMs = connectStartMs
         setState(State.CONNECTING, "ws://$host:$port/")
         sendQueue = SendQueue({ ws?.queueSize() ?: 0L })
+        socketLedger = SocketLedger()
         val request = Request.Builder().url("ws://$host:$port/").build()
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) =
@@ -446,6 +461,7 @@ object BrainLink {
         val wasStarted = started
         started = false
         teardown(closeCode, "body stopped")
+        appContext?.let { Watchdog.link(it, false) }
         AndroidSpeech.onUsableChanged = null
         AndroidSpeech.onPlayback = null
         AndroidSpeech.release()
@@ -524,7 +540,13 @@ object BrainLink {
         lastSendTs = stamp
         lastSentText = text
         var ok = w.send(text)
-        if (ok && data != null && data.isNotEmpty()) ok = w.send(BinaryFrame(type, id, stamp, data).pack().toByteString())
+        val audio = type == "audio_in"
+        socketLedger.wrote(text.utf8Size(), audio, w.queueSize())
+        if (ok && data != null && data.isNotEmpty()) {
+            val frame = BinaryFrame(type, id, stamp, data).pack().toByteString()
+            ok = w.send(frame)
+            socketLedger.wrote(frame.size.toLong(), audio, w.queueSize())
+        }
         if (!ok) {
             val g = gen
             post { if (g == gen) drop("send failed (socket closing or queue full)") }
@@ -795,12 +817,8 @@ object BrainLink {
         when (val name = payload.getString("name")) {
             "get_status" -> {
                 val result = JSONObject()
-                appContext?.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { b ->
-                    val level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                    val scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                    if (level >= 0 && scale > 0) result.put("battery_pct", level * 100 / scale)
-                    result.put("charging", b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
-                }
+                appContext?.let { Watchdog.putReading(result, Watchdog.read(it)) }
+                result.put("session", Watchdog.statusJson())
                 if (helloOfferedMic) result.put("mic", micStateJson())
                 if (helloOfferedCamera) result.put("camera", CameraHub.statusJson())
                 sendCritical("ack", JSONObject().put("status", "ok").put("result", result), replyTo = id)
@@ -968,8 +986,10 @@ object BrainLink {
 
     private fun onMicChunk(sid: Int, data: ByteArray, firstSampleUs: Long, ptt: Boolean) {
         if (phase != Phase.READY) return
-        // Count what OkHttp holds unsent too: handing a chunk to it is not sending it (MicStream.next).
-        val h = mic.next(sid, data.size / 2, firstSampleUs, ws?.queueSize() ?: 0L) ?: return
+        // Count the audio OkHttp holds unsent too: handing a chunk to it is not sending it (MicStream.next). Only
+        // the audio: a still on its way must not cost the speech being recorded beside it.
+        val unsent = socketLedger.audioBytes(ws?.queueSize() ?: 0L)
+        val h = mic.next(sid, data.size / 2, firstSampleUs, unsent) ?: return
         if (h.seq % MIC_LOG_EVERY == 0L) Log.d(TAG, "mic: stream ${h.streamId} chunk ${h.seq} ptt=$ptt")
         val payload = JSONObject()
             .put("stream_id", h.streamId).put("seq", h.seq).put("encoding", "pcm_s16le")

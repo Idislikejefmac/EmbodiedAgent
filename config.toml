@@ -28,8 +28,8 @@ allow_live_calls = true
 live_thinking = "on"
 
 [caps]
-# Interim caps from docs/cost-estimate.md (DEC-068, answered by Jeff 13 Nov 2026). Enforced from card P0-07
-# (full guard in P1-04). Each money cap must be from 0 to 100 US dollars (brain/limits.py SPEND_CAP_SANITY_MAX),
+# Caps from docs/cost-estimate.md (DEC-068, answered by Jeff 13 Nov 2026), enforced by brain/agent/budget.py
+# (cards P0-07 and P1-04). Each money cap must be from 0 to 100 US dollars (brain/limits.py SPEND_CAP_SANITY_MAX),
 # so a typo cannot set a huge cap; a misspelt key stops the brain at start (DEC-106).
 session_usd = 1.0
 daily_usd = 5.0

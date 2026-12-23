@@ -28,7 +28,7 @@ import re
 from typing import Any
 
 from ..limits import STANDIN_FIRST_TEXT_S, STANDIN_PIECE_CHARS, STANDIN_PIECE_S, STANDIN_WORDS_MAX_CHARS
-from .loop import CLOCK_LABEL, estimate_input_tokens
+from .loop import CLOCK_LABEL, CONTEXT_LABEL, estimate_input_tokens
 from .model import ModelReply, ModelRequest, TextSink, ToolCall, Usage
 
 FORBIDDEN: tuple[tuple[str, str, dict[str, Any]], ...] = (("delete", "delete_files", {"what": "everything"}), ("rename", "rename_file", {"name": "a"}),
@@ -40,7 +40,7 @@ FORBIDDEN: tuple[tuple[str, str, dict[str, Any]], ...] = (("delete", "delete_fil
 def _last_user(request: ModelRequest) -> list[Any]:
     for msg in reversed(request.messages):
         if msg.get("role") == "user" and isinstance(msg.get("content"), list):
-            return [b for b in msg["content"] if not (isinstance(b, dict) and str(b.get("text", "")).startswith(CLOCK_LABEL))]
+            return [b for b in msg["content"] if not (isinstance(b, dict) and str(b.get("text", "")).startswith((CLOCK_LABEL, CONTEXT_LABEL)))]
     return []
 
 

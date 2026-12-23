@@ -169,6 +169,32 @@ Update it whenever a session ends with the state changed.
   L5, L7. Full pytest 3,575 passed, 0 failed; mypy clean; quick chaos PASS (44 s). **Not tried on the phone or with
   the real model.** Next needs Jeff: a free phone try, then the paid test, then photos (`face-sheet`) before P3-03.
 
+- **23 Dec, afternoon (uncommitted, while Jeff was away):** P1-04 spend guard (100k-token refusal, damaged counter
+  refuses), P1-05 phone watchdog (a session ends 10 minutes after Connect, on heat or battery under 15%), Talk button
+  on the Camera screen, and the groundwork from [`audits/2026-12-23-forward.md`](audits/2026-12-23-forward.md)
+  (registry layout v2 with upgrade, turn speaker/context, run-prefixed ids, `brain/companion.py`,
+  `pause_recognition` reserved, old-picture trimming). Targeted tests passed except `test_e1b` (needs the whole
+  suite); mypy clean; quick chaos PASS; Android build passed. **Full pytest not run; no independent review; nothing
+  tried on the phone.** Next, per that audit: P2-06 with P3-03; P1-03 with the brain half of P1-02; P3-04.
+
+- **23 Dec, late afternoon (uncommitted): P2-06 (latency report, `tools/latency_report.py`) and P3-03 (face enrolment,
+  `python -m brain enrol seed|live|list`, [`faces.md`](faces.md)) are built.** A Fable review of all the uncommitted
+  work found 2 medium (a face already enrolled could be saved under another id; the phone's session banner stayed up)
+  and 6 low; all fixed with tests or checked. After the fixes: full pytest 3,795 passed, 0 failed; mypy clean; quick
+  chaos PASS (44 s, over budget); Android unit tests, lints and debug build passed. **Not tried on the phone, on real
+  faces or with the real model; the new debug build is not installed.** Owed by Jeff: passphrase, both consents, the
+  real import and live stills; 20 real turns for P2-06 (step 5, the time on the phone screen, is not built). Next:
+  P1-03 with the brain half of P1-02, then P3-04.
+
+- **23 Dec, evening (uncommitted): the brain half of P1-02 is built** (one camera owner; a picture reaches the model
+  only after `y <number>` at the laptop for that exact picture; [`agent_loop.md`](agent_loop.md) "Pictures"). A Fable
+  review found no way round the approval; the crash leftovers, SDK debug logging and prompt wording it raised are
+  fixed. Open for Jeff: how long one yes lasts, the paused-person screening, the recording format (which P1-03
+  waits on). After the fixes the tests ran in batches (low memory): all 3,882 collected ran, all passed except
+  `test_e1b` (batching; its check run alone found nothing); mypy clean; quick chaos PASS (51 s, over budget). Not
+  tried with a real viewer window, the phone or the real model. Free try: `python -m brain chat`, `look`, `y 1`.
+  Next: P1-03 (after Jeff's recording answer), then P3-04.
+
 ## Next, in order
 
 1. Voice: P2-05 and P2-07 steps 1 to 4 built and passed on the phone (13 Dec). The P2-04 "Syd" check is owed. P2-07 steps 5 to 8 wait for P2-06.

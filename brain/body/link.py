@@ -55,6 +55,9 @@ from .types import (ADAPTER_EVENT_NAMES, AudioChunk, BodyEvent, BodyStatus, Came
 log = logging.getLogger("brain.body.link")
 
 
+SESSION_END_REASONS = ("timer", "hot", "thermal", "battery_low", "temperature_unknown")  # protocol/v0.md 4.10
+
+
 def _number(value: object, low: float, high: float) -> float | None:
     """A body-reported number if it is one and in range, else None (what a body says is untrusted data)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
@@ -219,6 +222,12 @@ class LinkBody(Body):
                 # the end of the back-off. Information only: it can only bring forward what the brain wants.
                 self._mic_retry_s = AUDIO_IN_START_RETRY_S
                 self._mic_kick()
+            if name == "battery":
+                self._on_battery(data)
+            elif name == "session_ended":
+                reason = data.get("reason")
+                link.log.warning("the body ended the session (%s); press Connect on it to start another",
+                                 reason if reason in SESSION_END_REASONS else "unknown reason")
             self._events.publish(BodyEvent(name, data, self._brain_time(msg["ts_body"], r.rx_us), msg["ts_body"]))
             if name == "mic_state" and data.get("cause") == "ended" and data.get("capturing") is False \
                     and self._mic_on is link:
@@ -233,6 +242,14 @@ class LinkBody(Body):
     def _peer_commands(self, link: Link) -> list[str]:
         commands = (link.peer_hello or {}).get("commands", [])
         return list(commands) if isinstance(commands, list) else []
+
+    def _on_battery(self, data: dict[str, Any]) -> None:
+        """The body's periodic reading (protocol/v0.md 4.10), logged like a status reading."""
+        charging = data.get("charging")
+        obs.emit("body.status", "battery reading", body=self._name, connected=True, stale=False,
+                 battery_pct=_number(data.get("battery_pct"), 0, 100),
+                 charging=charging if isinstance(charging, bool) else None,
+                 temperature_c=_number(data.get("temperature_c"), -60, 200))
 
     # ---- mandatory behaviour ---------------------------------------------------------------------
 
@@ -358,7 +375,7 @@ class LinkBody(Body):
                 # a pose it did send is taken as ok.
                 pose = Pose(pose_json["frame_id"], pose_json["position_m"], pose_json["orientation_xyzw"],
                             TrackingState(tracking or "ok"), t_us, msg["ts_body"])
-            image = Image(f"{self._name}-img-{next(self._image_numbers)}", "jpeg", checked.width, checked.height,
+            image = Image(f"{obs.LOG.run_id}-{self._name}-img-{next(self._image_numbers)}", "jpeg", checked.width, checked.height,
                           checked.data, t_us, msg["ts_body"], pose, tracking, payload.get("ready_ms"), camera)
         except (MediaError, TypeError, ValueError, KeyError) as e:
             self.refused_images += 1

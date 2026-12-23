@@ -113,7 +113,7 @@ class ModelsConfig:
 
 @dataclass(frozen=True)
 class CapsConfig:
-    """Interim spend caps (docs/cost-estimate.md, DEC-068). Enforced from card P0-07 / P1-04."""
+    """Spend caps (docs/cost-estimate.md, DEC-068). Enforced by brain/agent/budget.py."""
 
     session_usd: float = 1.0
     daily_usd: float = 5.0

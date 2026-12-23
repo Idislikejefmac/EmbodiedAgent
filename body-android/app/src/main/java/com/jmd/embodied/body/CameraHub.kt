@@ -38,6 +38,9 @@ object CameraHub {
         private set
     /** The camera the Camera screen is using (or will use when it opens); set by the screen. */
     @Volatile var facing: CameraFacing = CameraFacing.fromStored(null)
+    /** Why the open Camera screen has no camera, or null; a request is then refused with these words. */
+    @Volatile var unavailable: String? = null
+    const val IN_USE = "the camera is not available: another app may be using the camera"
     /** Where results go: set by the link, which posts them to its own thread. */
     @Volatile var onResult: ((Result) -> Unit)? = null
 
@@ -54,7 +57,7 @@ object CameraHub {
     /** Ask for a still. Returns null when the capture started, or why it cannot (`busy`). */
     fun request(commandId: Long, maxEdge: Int, link: Int, nowMs: Long = SystemClock.elapsedRealtime()): String? =
         synchronized(lock) {
-            val why = gate.tryStart(nowMs, open)
+            val why = gate.tryStart(nowMs, open)?.let { if (open) it else unavailable ?: it }
             if (why != null) {
                 refused++
                 return why

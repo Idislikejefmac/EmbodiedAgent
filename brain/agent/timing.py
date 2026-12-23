@@ -1,9 +1,10 @@
 """One spoken turn's times, on the brain's clock (fitness finding U2; the useful core of card P2-06 step 4).
 
-    release -> transcript -> the model's first text -> its first sentence ready -> first audio
+    release -> transcript -> model request sent -> the model's first text -> its first sentence ready
+            -> that sentence handed to the body -> first audio
 
 `TurnTiming` travels with a `TurnInput`: the voice wiring (brain/talk.py) sets the release and the transcript, the
-agent loop the turn id and the first text, and the speech engine's report the last two. All shown times count from the
+agent loop the turn id, the request and the first text, and the speech engine the last three. All shown times count from the
 release of the button, which is known to one microphone chunk (80 ms) and, like first audio, to the error of the
 body's clock estimate. No words are kept.
 """
@@ -17,8 +18,8 @@ from typing import Any
 
 from .. import obs
 
-STEPS = (("heard_ms", "words"), ("first_delta_ms", "model's first text"), ("first_sentence_ms", "first sentence"),
-         ("first_audio_ms", "first audio"))
+STEPS = (("heard_ms", "words"), ("request_ms", "model request sent"), ("first_delta_ms", "model's first text"),
+         ("first_sentence_ms", "first sentence"), ("handed_ms", "handed to the body"), ("first_audio_ms", "first audio"))
 
 
 # Field names avoid the word "text": the event log redacts any field named after content (brain/obs/redact.py).
@@ -35,10 +36,13 @@ class TurnTiming:
     first_audio_us: int | None = None
     outcome: str = ""  # set when the turn has ended
     speech_ended: bool = False  # the speech engine has reported this reply
+    request_us: int | None = None  # the first model request was sent
+    handed_us: int | None = None  # the first sentence was handed to the body
 
     def times(self) -> dict[str, float | None]:
         """Each step in ms from the release; None for one that did not happen (or was not reported)."""
-        at = (self.text_us, self.first_text_us, self.first_sentence_us, self.first_audio_us)
+        at = (self.text_us, self.request_us, self.first_text_us, self.first_sentence_us, self.handed_us,
+              self.first_audio_us)
         start = self.released_us
         return {name: None if start is None or t is None else round((t - start) / 1000, 1)
                 for (name, _), t in zip(STEPS, at, strict=True)}

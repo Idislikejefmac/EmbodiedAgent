@@ -260,7 +260,8 @@
     {"name": "recall", "class": "query", "channels": ["app", "console"], "sensitive": false, "card": "P4-08"},
     {"name": "save_waypoint", "class": "teaching", "channels": ["app", "console"], "sensitive": false, "card": "P4-04"},
     {"name": "remember", "class": "teaching", "channels": ["app", "console"], "sensitive": false, "card": "P4-08"},
-    {"name": "set_quiet", "class": "motion", "channels": ["app", "console"], "sensitive": false, "card": "P5-02"},
+    {"name": "set_quiet", "class": "quiet", "channels": ["app", "console"], "sensitive": false, "card": "P5-02"},
+    {"name": "pause_recognition", "class": "teaching", "channels": ["app", "console"], "sensitive": false, "card": "P3-11"},
     {"name": "start_enrollment", "class": "teaching", "channels": ["app", "console"], "sensitive": true, "card": "P3-03"},
     {"name": "delete_person_data", "class": "staged_delete", "channels": ["console"], "sensitive": true, "card": "P3-01"}
   ]

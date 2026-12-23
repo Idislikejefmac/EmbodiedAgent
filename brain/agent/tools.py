@@ -66,7 +66,7 @@ log = logging.getLogger("brain.agent.tools")
 
 CATALOGUE_PATH = Path(__file__).with_name("tools.v0.json")
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}(?!\n)$")
-TOOL_CLASSES = ("query", "teaching", "motion", "staged_delete")
+TOOL_CLASSES = ("query", "teaching", "motion", "quiet", "staged_delete")
 STRING_KINDS = ("id", "name", "spoken_text", "reason_text")
 # A parameter may never be one of these, whatever it is called elsewhere (matched on the words of its name).
 FORBIDDEN_PARAMETER_WORDS = frozenset({

@@ -203,6 +203,52 @@ class MicTest {
     }
 
     @Test
+    fun aTalkButtonThatIsNotHeldCannotLetGoOfTheOtherScreensButton() {
+        val said = mutableListOf<Boolean>()
+        val main = TalkHold { said += it }
+        val camera = TalkHold { said += it }
+        camera.press()
+        camera.release()  // the Camera screen pauses
+        main.press()
+        camera.release()  // ... and is destroyed only after the main screen's button is held
+        assertTrue(main.held)
+        assertEquals(listOf(true, false, true), said)
+        main.release()
+        main.release()  // paused, then the window loses focus: said once
+        assertEquals(listOf(true, false, true, false), said)
+    }
+
+    /** A still on its way (here 300 kB, far over 2 s of audio in bytes) must not cost the speech beside it. */
+    @Test
+    fun aStillInTheSocketDoesNotCountAsWaitingAudio() {
+        val still = 300_000L
+        val chunk = Limits.AUDIO_IN_CHUNK_WIRE_BYTES.toLong()
+        val ledger = SocketLedger()
+        val m = MicStream()
+        val sid = m.begin()
+        var socket = 0L
+        fun write(bytes: Long, audio: Boolean) {
+            socket += bytes
+            ledger.wrote(bytes, audio, socket)
+        }
+        write(still, false)
+        assertNull(m.next(sid, frames, 0, socket))  // what counting everything did
+        repeat(Limits.AUDIO_IN_MAX_QUEUED_CHUNKS) {
+            assertNotNull(m.next(sid, frames, 0, ledger.audioBytes(socket)))
+            write(chunk, true)
+            m.settled(sid)
+        }
+        assertNull(m.next(sid, frames, 0, ledger.audioBytes(socket)))  // a stalled link still holds 2 s of audio at most
+        socket -= still  // the still has left; the audio behind it has not
+        assertEquals(socket, ledger.audioBytes(socket))
+        socket -= 2 * chunk
+        assertEquals(socket, ledger.audioBytes(socket))
+        socket = 0
+        assertEquals(0L, ledger.audioBytes(socket))
+        assertNotNull(m.next(sid, frames, 0, ledger.audioBytes(socket)))
+    }
+
+    @Test
     fun theNotificationSaysMicrophoneOnOnlyWhileLive() {
         assertEquals("Connected to the brain", MicNotice.text("Connected to the brain", false))
         val on = MicNotice.text("Connected to the brain", true)

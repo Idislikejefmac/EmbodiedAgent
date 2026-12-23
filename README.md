@@ -73,7 +73,7 @@ The agent has no tools except those listed in `brain/agent/tools.v0.json`; `docs
 .\.venv\Scripts\python -m brain chat
 ```
 
-The agent loop (card P0-07) against SimBody with a scripted stand-in model: no key, no network, no spend. Type a line (or `/poke`, `/look <question>`, `/quit`); the reply is spoken through the body and the live event trace shows every step. `--as-app` feeds the lines as app-channel (untrusted) turns; `--live` uses the real model API and needs `ANTHROPIC_API_KEY`, `[models] allow_live_calls = true` and the spend caps in `[caps]`. Details: `docs/agent_loop.md`.
+The agent loop (card P0-07) against SimBody with a scripted stand-in model: no key, no network, no spend. Type a line (or `/poke`, `/look <question>`, `/quit`; a picture is shown on this screen and goes to the model only if you type `y` and its number); the reply is spoken through the body and the live event trace shows every step. `--as-app` feeds the lines as app-channel (untrusted) turns; `--live` uses the real model API and needs `ANTHROPIC_API_KEY`, `[models] allow_live_calls = true` and the spend caps in `[caps]`. Details: `docs/agent_loop.md`.
 
 ## Speech to text (local)
 
@@ -113,7 +113,7 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 
 `--segment push-to-talk` or `hands-free` prints each utterance as it starts and ends, and with `--transcribe` decodes each the moment it ends; details in `docs/vad.md`.
 
-On the phone the microphone exists only in debug builds (the permission is in the debug manifest; a release build has no microphone code), until on-screen pairing is built. The app asks for the permission once. One button shows the truth: red **MICROPHONE ON** exactly while the recorder is open, grey **MICROPHONE OFF** otherwise. Tapping it while on switches the microphone off and blocks it: the brain is then answered `busy` and cannot turn it on; tap again to allow it. The recorder opens only while the link is connected and something in the brain is listening. "Hold to talk" marks the audio as push-to-talk (`ptt`). Rules: `protocol/v0.md` section 4.7.
+On the phone the microphone exists only in debug builds (the permission is in the debug manifest; a release build has no microphone code), until on-screen pairing is built. The app asks for the permission once. One button shows the truth: red **MICROPHONE ON** exactly while the recorder is open, grey **MICROPHONE OFF** otherwise. Tapping it while on switches the microphone off and blocks it: the brain is then answered `busy` and cannot turn it on; tap again to allow it. The recorder opens only while the link is connected and something in the brain is listening. "Hold to talk" marks the audio as push-to-talk (`ptt`). The same button is on the Camera screen, so you can talk while the camera is open; it lets go by itself when its screen pauses or loses focus. Rules: `protocol/v0.md` section 4.7.
 
 Camera stills (card P1-01): on the phone, tap "Camera" in the app (it sits just under "Save and connect"; the screen scrolls); the brain can take stills only while that screen is open (otherwise it is answered `busy`), and the app asks for the camera permission there once. `capture-check` asks for one still every 1/`--rate` seconds (at most 2 a second, the phone's own limit) and prints stills received, `busy` and failed captures with their reasons, the phone's capture-to-ready median and 95th percentile (they must be under 150 and 250 ms), the brain's round trip, the camera of each still (front or back), and the tracking state at each back-camera capture with every change. Exit 0 means every capture gave a still, both times were under their limits and tracking stayed ok for back-camera stills. The Camera screen has a switch at the bottom for the front or back camera; it starts on the front one (`Limits.kt` `CAMERA_DEFAULT_FACING`, for the phone standing on the desk facing you) and remembers the last choice. Front stills have no position or tracking state, so the tracking criterion is skipped for them; they are not mirrored (the preview may look mirrored, the still is what the camera saw). A red "Stop camera" button next to the switch closes the screen (and so the camera), and the screen also closes itself, with a short message, if the laptop link drops while it is open; opening it while not connected still works. Switching restarts the camera, and a capture pending at that moment is answered `busy`. Each still is checked (`brain/vision/jpeg.py`), measured and dropped: nothing is written to disk, and no picture is sent to the model or anywhere else (pictures reach the model only with Jeff's approval for each one, which is not built yet). The Camera screen shows the preview and its own counters (frames, long gaps between frames, tracking changes, camera images acquired and closed). Rules: `protocol/v0.md` section 4.6.
 
@@ -136,6 +136,13 @@ It finds adb, checks the brain's port is free, drops the phone's own duplicate `
 ```
 
 The first needs the API key and `[models] allow_live_calls = true` in `config.toml`; without the second it stops at once and says so. Your words (as text, never the audio) go to the model; the caps in `[caps]` apply. Press the button while it talks to stop it. If you press again before the answer begins, your words are joined to what you say next and answered together. It runs until Ctrl+C (12 hours at most) and waits for the phone whenever it is away. Each turn prints its times from the release of the button, and the end prints their medians; to compare the model with and without thinking, set `[models] live_thinking` to `"on"` or `"off"` between two runs. Details: `docs/agent_loop.md` "Talk".
+
+Where each spoken turn's time went (reads only the event files; card P2-06, `docs/agent_loop.md` "Latency report"):
+
+```powershell
+.\.venv\Scripts\python tools\latency_report.py              # the newest run: per-turn table, median and 90th percentile per stage
+.\.venv\Scripts\python tools\latency_report.py --since 2h   # or --run <run id>, --until <time>, --logs <folder>
+```
 
 Every command that listens for the phone accepts only this computer's own address as `[network] host` (`serve --allow-remote` is the one exception).
 

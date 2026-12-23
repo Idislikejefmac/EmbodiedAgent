@@ -387,6 +387,7 @@ def install_guard(policy: EgressPolicy) -> None:
     than let the brain run with a gap."""
     if not isinstance(policy, EgressPolicy):
         raise TypeError("install_guard needs an EgressPolicy")
+    quiet_sdk_logs()
     if _policy is not None:
         if policy == _policy:
             return
@@ -404,6 +405,22 @@ def install_guard(policy: EgressPolicy) -> None:
              f"; removed proxy settings {removed} from the environment" if removed else "")
     if removed:
         log.warning("proxy environment variables %s were set and have been removed for this process", removed)
+
+
+# The SDK and its HTTP library log whole request bodies at DEBUG, pictures (base64) included, and the SDK turns that on
+# itself from ANTHROPIC_LOG; `--verbose` (root at DEBUG) would do the same.
+SDK_LOG_VARIABLE = "ANTHROPIC_LOG"
+SDK_LOGGERS = ("anthropic", "httpx", "httpx2", "httpcore", "httpcore2")
+
+
+def quiet_sdk_logs() -> None:
+    """Keep request bodies out of the logs: take ANTHROPIC_LOG out of the environment and pin the SDK's and the HTTP
+    libraries' loggers to WARNING. Call it again after importing the SDK (its import sets levels from the variable)."""
+    for name in list(os.environ):
+        if name.upper() == SDK_LOG_VARIABLE:
+            del os.environ[name]
+    for name in SDK_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def guard_active() -> bool:
@@ -623,8 +640,11 @@ def build_anthropic_client(api_key: str, *, base_url: str = ANTHROPIC_BASE_URL, 
         _deny(f"{host or '?'!r} port {port} over {parts.scheme or '?'} (the model API is https://{ANTHROPIC_API_HOST} only)")
     effective.check(host, port)
 
+    quiet_sdk_logs()  # before the import, so it finds no ANTHROPIC_LOG ...
     import anthropic
     import httpx2
+
+    quiet_sdk_logs()  # ... and after it, in case it was imported earlier with the variable set
 
     timeout = httpx2.Timeout(MODEL_STREAM_IDLE_S, connect=MODEL_CONNECT_TIMEOUT_S)
     http = httpx2.AsyncClient(trust_env=False, timeout=timeout, follow_redirects=False,

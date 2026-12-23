@@ -18,12 +18,36 @@ Card P3-01. Written 13 Dec 2026 for Jeff to read and edit. One page, plain words
 - One file on this laptop: `data/identity/registry.vault`, encrypted (AES-256-GCM) with a key made from a passphrase
   Jeff types at the laptop. The passphrase and the key are never saved anywhere. The database inside exists only in
   memory while it is open; no unencrypted copy is ever written.
+- When a new version of the program changes the registry's layout, it upgrades the file on the next opening and keeps
+  one copy of the old file, `registry.vault.bak`, encrypted with the same passphrase. Deleting someone for good, or
+  withdrawing consent, deletes that copy too, so it cannot keep what was meant to go.
 - **If the passphrase is lost, the registry cannot be opened.** Re-enrolling takes minutes; that is better than
   keeping the key somewhere unsafe.
 - The digiKam face numbers for Jeff and Syd (`data/faces/digikam_seed/`, extracted 13 Dec) are a separate,
-  unencrypted development copy. They should move into the registry, with consent recorded, or be deleted.
+  unencrypted development copy. `enrol seed` copies a selection into the registry (15 to 30 to match with, up to 60
+  more kept as a test set) but does not delete the files: once both people are imported and the matcher no longer
+  needs `face-check`, delete that folder.
+- Each stored face number also records where it came from (digiKam or a live still), the model that made it, a short
+  note (camera, pose, lighting), the date and, for live stills, a 0 to 1 quality score.
 - `data/` is never committed to git. This is a company laptop: before it is returned, the data is moved and deleted
   ([`migration.md`](migration.md)).
+
+## Pictures the agent looks at
+
+- A picture from the camera goes to Claude only after Jeff has seen that exact picture on the laptop and typed yes to it,
+  each time (13 Dec 2026). Nothing said to the body can approve one.
+- Camera pictures are kept in memory for at most 10 minutes or until the session ends. The one written copy, in
+  `data/look/`, exists while the question waits and is then deleted; if the program crashes in that moment, the copy
+  stays until the next start of any `python -m brain` command for that setup (all but `chaos` and `profile`); a command started
+  while another brain is still asking about a picture leaves that one alone. Windows' picture viewer may keep its own small preview or "recent" entry; that has not been checked.
+- An approved picture stays in the conversation for up to 10 minutes and is sent again with each question in that time.
+  What Anthropic keeps of it is under its own terms.
+
+## Enrolling a face
+
+Only at the laptop, after consent: `python -m brain enrol seed <id>` (from the digiKam numbers) or `enrol live <id>`
+(the body speaks prompts and takes a few stills). A live still is measured in memory and dropped at once; no
+photograph is written by either. See [`faces.md`](faces.md) "Enrolment".
 
 ## Who can be enrolled
 
@@ -36,6 +60,9 @@ Card P3-01. Written 13 Dec 2026 for Jeff to read and edit. One page, plain words
 
 - **Pause:** anyone may say "stop recognising me" for themselves, without proving who they are. Recognition of them
   stops until the console turns it back on. (The registry flag exists now; the spoken request comes with card P3-11.)
+  One use of their face numbers remains while paused: when a face is enrolled at the laptop, it is checked against
+  everyone held, so that a paused person's face cannot be stored under someone else's name. A match only refuses the
+  enrolment; it does not say who, and nothing about it is written down.
 - **Delete:** at the laptop, `python -m brain people delete <id>`. Their data is set aside at once (no longer used)
   and can be brought back with `people restore <id>` for 30 days. After that it is deleted for good the next time
   the registry is opened, with a record that keeps only a scrambled form of the id. If the laptop's date has jumped

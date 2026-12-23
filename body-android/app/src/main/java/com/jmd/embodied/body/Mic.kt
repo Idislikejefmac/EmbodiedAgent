@@ -40,6 +40,27 @@ enum class TalkLook(val label: String, val argb: Int) {
     }
 }
 
+/**
+ * One hold-to-talk button's hold (no Android classes, so it can be unit tested). Two screens each have a button,
+ * and Android destroys the old screen after the new one is in use: a button that is not held says nothing, so a
+ * screen going away late cannot let go of the other screen's button.
+ */
+class TalkHold(private val setPtt: (Boolean) -> Unit) {
+    var held = false
+        private set
+
+    fun press() {
+        held = true
+        setPtt(true)
+    }
+
+    fun release() {
+        if (!held) return
+        held = false
+        setPtt(false)
+    }
+}
+
 /** The link notification's text: while the recorder is open it says MICROPHONE ON first, so the phone shows
  * it even when the app is not on screen; otherwise the link's own state. */
 object MicNotice {
@@ -134,8 +155,8 @@ class MicStream(
      * Number the next captured chunk of stream [sid]. Returns null when the chunk must not be sent: it belongs
      * to an older stream, or too many chunks are already waiting (it still takes a `seq`, so the gap shows).
      *
-     * Waiting means both the chunks still in our send queue (until [settled]) and [socketBytes], what the
-     * socket has been handed and not yet sent (OkHttp's queueSize()), counted in chunks. A chunk is settled
+     * Waiting means both the chunks still in our send queue (until [settled]) and [socketBytes], the audio the
+     * socket has been handed and not yet sent ([SocketLedger.audioBytes]), counted in chunks. A chunk is settled
      * when it is handed to the socket, not when it leaves, so without the socket's count a slow link would let
      * OkHttp's own (much larger) buffer fill with audio that arrives tens of seconds late.
      */

@@ -36,7 +36,7 @@ from typing import Any
 from ..limits import (OBS_EVENT_MAX_BYTES, OBS_FILE_MAX_BYTES, OBS_FILES_MAX, OBS_MESSAGE_MAX_CHARS, OBS_RING_EVENTS,
                       OBS_SINK_RETRY_S, OBS_TYPE_BURST, OBS_TYPE_RATE_PER_S, OBS_WRITER_CLOSE_TIMEOUT_S,
                       OBS_WRITER_QUEUE_MAX)
-from .events import EVENT_TYPES, UNLIMITED_TYPES, LEVELS, SCHEMA_VERSION, SESSION, TURN
+from .events import EVENT_TYPES, UNLIMITED_TYPES, LEVELS, SCHEMA_VERSION, SESSION, TURN, new_run_id
 from .redact import clean_fields, clean_text
 
 log = logging.getLogger("brain.obs")
@@ -209,6 +209,7 @@ class EventLog:
 
     def __init__(self, *, ring: int = OBS_RING_EVENTS, min_level: str = "INFO",
                  burst: float = OBS_TYPE_BURST, rate_per_s: float = OBS_TYPE_RATE_PER_S):
+        self.run_id = new_run_id()  # this run of the brain: on every event, and the prefix of stored ids
         self.ring: deque[Event] = deque(maxlen=ring)
         self.min_level = LEVELS[min_level]
         self.burst = float(burst)
@@ -268,7 +269,7 @@ class EventLog:
             "v": SCHEMA_VERSION, "seq": seq,
             "ts": datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z"),
             "mono": round(now, 6), "level": lvl, "comp": spec.component, "type": etype,
-            "session": SESSION.get(), "turn": TURN.get(),
+            "run": self.run_id, "session": SESSION.get(), "turn": TURN.get(),
             "msg": clean_text(msg if isinstance(msg, str) else f"<{type(msg).__name__}>", OBS_MESSAGE_MAX_CHARS),
             "f": f,
         }

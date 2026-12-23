@@ -10,8 +10,8 @@ object Limits {
     /** One chunk: 80 ms, 1,280 samples, 2,560 bytes. The brain refuses a chunk over 5,120 bytes. */
     const val AUDIO_IN_CHUNK_BYTES = 2_560
     const val AUDIO_IN_CHUNK_FRAMES = AUDIO_IN_CHUNK_BYTES / 2
-    /** Chunks that may wait to be sent at once (2 s): those in our send queue plus the bytes OkHttp holds that
-     * have not left yet, counted in chunks of [AUDIO_IN_CHUNK_WIRE_BYTES]. Beyond it new chunks are dropped:
+    /** Chunks that may wait to be sent at once (2 s): those in our send queue plus the audio OkHttp holds that
+     * has not left yet (SocketLedger), counted in chunks of [AUDIO_IN_CHUNK_WIRE_BYTES]. Beyond it new chunks are dropped:
      * live audio that is seconds late is worth nothing, and a drop shows as a gap in `seq`. */
     const val AUDIO_IN_MAX_QUEUED_CHUNKS = 25
     /** One chunk as the send queue counts it: the data plus room for its header (BrainLink.sendBulk's estimate). */
@@ -51,7 +51,26 @@ object Limits {
      * long gap (doc 20 T-P1-01-010: at most 1.5 x the median interval). */
     const val PREVIEW_GAP_FACTOR = 1.5
 
-    /** Height of the big push-to-talk button on the main screen, in dp: clearly the biggest button (others are
+    /** Card P1-05, the session watchdog. A session (link started or camera on) ends after this; a new one needs
+     * a press on the phone. Nothing from the brain changes these limits (debug builds can only tighten them). */
+    const val SESSION_TIMER_MS = 10 * 60_000L
+    const val SESSION_TIMER_MIN_MS = 10_000L
+    /** A session ends at this battery temperature (provisional until G2 gives real numbers; DEC-066). */
+    const val BATTERY_TEMP_MAX_C = 40.0
+    /** Above this a battery temperature is not believed or reported (it still ends the session). */
+    const val BATTERY_TEMP_PLAUSIBLE_MAX_C = 100.0
+    /** PowerManager's thermal status that ends a session: 3 is THERMAL_STATUS_SEVERE. */
+    const val THERMAL_END_STATUS = 3
+    /** Under this, and not charging, a session ends before Android would kill the app. */
+    const val BATTERY_MIN_PCT = 15
+    /** How often the battery is read and a `battery` event sent. */
+    const val SENSOR_PERIOD_MS = 10_000L
+    /** No believable temperature for this long ends the session. */
+    const val SENSOR_GRACE_MS = 60_000L
+    /** How often the session timer is looked at. */
+    const val SESSION_TICK_MS = 1_000L
+
+    /** Height of the big push-to-talk button (main and Camera screens), in dp: clearly the biggest button (others are
      * about 48 dp) yet short enough that the buttons below it show on a 6.7" phone without scrolling. */
     const val TALK_BUTTON_HEIGHT_DP = 112
 }

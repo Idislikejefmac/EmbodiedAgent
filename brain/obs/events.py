@@ -3,13 +3,16 @@
 One event is one JSON line:
 
     {"v": 1, "seq": 42, "ts": "2026-11-13T10:00:00.123456Z", "mono": 1234.567890, "level": "INFO",
-     "comp": "agent", "type": "tool.result", "session": "s-20261113-100000-ab12", "turn": "t-3",
+     "comp": "agent", "type": "tool.result", "run": "r-20261113-095900-cd34",
+     "session": "s-20261113-100000-ab12", "turn": "r-20261113-095900-cd34-t-3",
      "msg": "get_body_status ok", "f": {"tool": "get_body_status", "status": "ok", "ms": 1.2}}
 
 - `ts` is wall time (UTC, for people), `mono` is time.monotonic() (for ordering and durations; it does not
   jump when the wall clock does). `seq` counts events of this process from 1.
 - `level` is DEBUG, INFO, WARNING, ERROR or CRITICAL. `comp` is the component (transport, body, agent,
   config, egress, obs, supervisor, launcher, brain, demo). `type` names the decision point (EVENT_TYPES).
+- `run` is this run of the brain (one process; `new_run_id`). It is also the prefix of the turn, utterance and image
+  ids made in the run, so an id that is stored never repeats.
 - `session` and `turn` are the correlation ids of the code that emitted the event (contextvars, see
   `correlate`): a body connection's session id, and an agent turn id once the agent loop exists (P0-07).
 - `msg` is a short sentence; `f` holds the bounded, redacted fields (brain/obs/redact.py).
@@ -23,14 +26,28 @@ nothing expected (an isolation point caught it); the chaos harness treats one as
 from __future__ import annotations
 
 import contextvars
+import re
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 SCHEMA_VERSION = 1
+RUN_ID = re.compile(r"^r-\d{8}-\d{6}-[0-9a-f]{4}(?!\n)$")
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 COMPONENTS = ("transport", "body", "agent", "config", "egress", "obs", "supervisor", "launcher", "brain", "demo",
               "model", "speech", "identity")
+
+
+def new_run_id() -> str:
+    """An id for one run of the brain: `r-<UTC date>-<time>-<4 random hex>`."""
+    return f"r-{datetime.now(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+
+
+def without_run(text: str, run_id: object) -> str:
+    """`text` for a person to read: the run's prefix taken off the ids in it. Unchanged if `run_id` is not a run id."""
+    return text.replace(f"{run_id}-", "") if isinstance(run_id, str) and RUN_ID.match(run_id) else text
 
 
 @dataclass(frozen=True)
@@ -101,6 +118,10 @@ _ALL = [
     _t("sensitivity.decision", "agent", "INFO", "a sensitive tool was allowed or refused, and why"),
     _t("agent.picture", "agent", "INFO", "a picture was sent to the model or withheld (id, sent); pictures need "
        "Jeff's approval for each one"),
+    _t("picture.approval", "agent", "INFO", "the console was asked about one picture (id, number, outcome, wait, size; never "
+       "what it shows): approved, refused, no_answer, withdrawn, nobody_to_ask or not_shown", card="P1-02"),
+    _t("picture.file_kept", "agent", "WARNING", "a temporary picture could not be deleted yet; it is tried again and at the "
+       "next start", card="P1-02"),
     # ---- config, egress, startup and the process ----
     _t("config.loaded", "config", "INFO", "config.toml passed the gate (file name, body kind)"),
     _t("config.error", "config", "ERROR", "config.toml or .env was refused; the brain does not start (fail closed)"),
@@ -123,6 +144,7 @@ _ALL = [
     _t("health.change", "obs", "INFO", "a health source changed state (source, state, reason)"),
     _t("state.loaded", "obs", "INFO", "data/state.json was read (or started fresh)"),
     _t("state.quarantined", "obs", "WARNING", "data/state.json was corrupt or too large; moved aside, defaults used"),
+    _t("state.unreadable", "obs", "ERROR", "data/state.json exists but could not be read (problem); left as it is, paid calls refused"),
     _t("state.save_failed", "obs", "WARNING", "data/state.json could not be written (reason); retried"),
     # ---- the crash barrier ----
     _t("supervisor.started", "supervisor", "INFO", "a supervised component started (or restarted)"),
@@ -140,8 +162,9 @@ _ALL = [
     _t("turn.start", "agent", "INFO", "an agent turn started (turn id, content sources; never the words)",
        card="P0-07"),
     _t("turn.end", "agent", "INFO", "an agent turn ended (outcome, tool calls, duration)", card="P0-07"),
-    _t("turn.timing", "agent", "INFO", "one spoken turn's times in ms from the button's release: transcript, the model's "
-       "first text, first sentence ready, first audio (null: did not happen or not reported); outcome, model, thinking",
+    _t("turn.timing", "agent", "INFO", "one spoken turn's times in ms from the button's release: transcript, model request "
+       "sent, the model's first text, first sentence ready, handed to the body, first audio (null: did not happen or not "
+       "reported); outcome, model, thinking",
        card="P2-06"),
     _t("demo.step", "demo", "INFO", "a step of the scripted demo session (python -m brain demo-trace)"),
     # ---- the model, the spend guard and the prompt capture (brain/agent, P0-07) ----
@@ -151,7 +174,7 @@ _ALL = [
        card="P0-07"),
     _t("cost.update", "model", "INFO", "spend after a request (usd this session, today, since start)",
        card="P0-07"),
-    _t("budget.check", "model", "INFO", "the interim spend guard was consulted (which cap, headroom)",
+    _t("budget.check", "model", "INFO", "the spend guard was consulted (which cap, headroom)",
        card="P0-07"),
     _t("budget.stop", "model", "ERROR", "a spend or rate cap stopped a request (which cap)", card="P0-07"),
     _t("prompt.capture_ref", "model", "INFO", "a full prompt and response went to the PRIVATE capture file: "
@@ -276,6 +299,7 @@ ENTRY_EXEMPT: dict[str, str] = {
     "cli_command.brain.profile": "creates, lists or shows profile folders under profiles/; it decides nothing at run time and the files are its record",
     "cli_command.brain.health": "prints data/health.json; reads only, decides nothing",
     "cli_command.brain.people": "the person registry at the console: deliberately no events, so no name or person_id reaches the log files; the encrypted registry's own deletion record is its trace (P3-01)",
+    "cli_command.brain.enrol": "face enrolment at the console (P3-03): like people, deliberately no events of its own, so no name, person_id or face score reaches the log files; the template rows in the encrypted registry are its record",
     "cli_command.brain.face-check": "laptop-only check of the face models on live stills: prints its own report, saves nothing and emits no events, so no face score reaches the log files",
     "cli_command.brain.face-sheet": "runs the face service on a folder of pictures and writes one contact sheet under data/: prints its own report and emits no events, so no face detail reaches the log files",
     "cli_command.migrate.*": "tools/migrate.py is a separate offline tool with its own report, not the running brain",

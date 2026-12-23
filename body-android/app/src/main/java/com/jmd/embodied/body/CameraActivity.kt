@@ -19,7 +19,6 @@ import android.util.Log
 import android.view.Gravity
 import android.view.OrientationEventListener
 import android.view.Surface
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -32,6 +31,7 @@ import com.google.ar.core.Frame
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -54,12 +54,14 @@ import javax.microedition.khronos.opengles.GL10
  *
  * The screen shows the preview and its counters: frames, long gaps between frames (over 1.5 x the median),
  * tracking state and changes, stills sent, refusals, and camera images acquired and closed (they must match).
+ * It has the main screen's hold-to-talk button ([TalkButton]); the banner says when the microphone is on.
  * The activity handles rotation itself (no restart), so turning the phone never interrupts tracking.
  */
-class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
+class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener, Watchdog.Listener {
     private lateinit var surface: GLSurfaceView
     private lateinit var info: TextView
     private lateinit var switchButton: Button
+    private var talkButton: TalkButton? = null
     @Volatile private var session: Session? = null
     /** The camera chosen with the switch (remembered across launches; Limits.CAMERA_DEFAULT_FACING at first). */
     private var facing = CameraFacing.fromStored(null)
@@ -87,10 +89,10 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
     private val gaps = ArrayDeque<Long>()
     private var lastShownMs = 0L
     private var lastProblemLogMs = 0L
+    @Volatile private var lost = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         surface = GLSurfaceView(this).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
@@ -122,16 +124,34 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
         }
         setContentView(FrameLayout(this).apply {
             addView(surface)
-            addView(info, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             addView(LinearLayout(this@CameraActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(switchButton)
-                addView(stopButton)
-            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 48 })
+                orientation = LinearLayout.VERTICAL
+                addView(SessionBanner(this@CameraActivity),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                addView(info)
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+            addView(LinearLayout(this@CameraActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                if (MicFactory.BUILT) {
+                    // The main screen's hold-to-talk button, so the brain can be asked about what the camera sees.
+                    // Above the other two: a finger held at the very bottom edge would be taken for a home gesture.
+                    val talk = TalkButton(this@CameraActivity)
+                    talkButton = talk
+                    addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(48, 0, 48, 32) })
+                }
+                addView(LinearLayout(this@CameraActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(switchButton)
+                    addView(stopButton)
+                })
+            }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { bottomMargin = 48 })
         })
         wasConnected = BrainLink.state == BrainLink.State.CONNECTED
         BrainLink.addListener(this)
+        Watchdog.addListener(this)
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(degrees: Int) {
                 deviceOrientation = CaptureMath.roundOrientation(degrees, deviceOrientation)
@@ -163,13 +183,16 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
     private fun startCamera() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
         val s = session ?: createSession(facing) ?: return
+        if (!Watchdog.camera(this, true)) return  // a session limit is already reached; the watchdog closes us
         try {
             s.resume()
         } catch (e: Exception) {
-            showProblem("the ${facing.wire} camera could not start: ${e.javaClass.simpleName}")
+            cameraFailed(e, "the ${facing.wire} camera could not start")
             return
         }
         problem = ""
+        lost = false
+        CameraHub.unavailable = null
         surface.onResume()
         orientationListener?.enable()
         geometryDirty = true
@@ -177,13 +200,27 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
     }
 
     override fun onPause() {
+        talkButton?.release()  // a held button must not stay held when the screen goes away
         super.onPause()
         resumed = false
         CameraHub.setOpen(false)
         orientationListener?.disable()
         surface.onPause()
         session?.pause()
+        CameraHub.unavailable = null
+        Watchdog.camera(this, false)
     }
+
+    /** The camera could not be opened, or was taken away: say why on screen and to the brain's next request. */
+    private fun cameraFailed(e: Exception, what: String) {
+        val why = if (e is CameraNotAvailableException) CameraHub.IN_USE else "$what: ${e.javaClass.simpleName}"
+        CameraHub.unavailable = why
+        CameraHub.setOpen(false)
+        showProblem(why)
+        Watchdog.camera(this, false)
+    }
+
+    override fun onSessionEnded() = finish()
 
     override fun onState(state: BrainLink.State, detail: String) {
         val now = state == BrainLink.State.CONNECTED
@@ -200,6 +237,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
 
     override fun onDestroy() {
         BrainLink.removeListener(this)
+        Watchdog.removeListener(this)
         super.onDestroy()
         CameraHub.setOpen(false)
         closeSession()
@@ -279,8 +317,7 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
             s
         } catch (e: Exception) {
             s?.let { runCatching { it.close() } }
-            showProblem("ARCore ${which.wire} camera session failed: ${e.javaClass.simpleName}: ${e.message}" +
-                " (use the switch for the other camera)")
+            cameraFailed(e, "ARCore ${which.wire} camera session failed (use the switch for the other camera)")
             null
         }
     }
@@ -321,6 +358,14 @@ class CameraActivity : Activity(), GLSurfaceView.Renderer, BrainLink.Listener {
             background.draw(frame)
             countFrame(frame)
             CameraHub.takeRequest()?.let { capture(frame, it) }
+        } catch (e: CameraNotAvailableException) {
+            if (!lost) {
+                lost = true
+                runOnUiThread {
+                    session?.let { s2 -> runCatching { s2.pause() } }
+                    cameraFailed(e, "the camera was lost")
+                }
+            }
         } catch (e: Exception) {
             val now = SystemClock.elapsedRealtime()
             if (now - lastProblemLogMs > 5_000) {

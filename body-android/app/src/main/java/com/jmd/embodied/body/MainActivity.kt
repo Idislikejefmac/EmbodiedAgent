@@ -8,8 +8,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
-import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -29,10 +27,9 @@ class MainActivity : Activity(), BrainLink.Listener {
     private lateinit var logView: TextView
     private lateinit var notice: TextView
     private lateinit var micButton: Button
-    private var talkButton: Button? = null
+    private var talkButton: TalkButton? = null
     private var micLive = false
     private var muted = false
-    private var talkHeld = false
     private var micPermitted: Boolean? = null  // as last seen; the permission can be granted in Settings too
     private val lines = ArrayDeque<String>()
 
@@ -62,33 +59,7 @@ class MainActivity : Activity(), BrainLink.Listener {
                 BrainLink.setMuted(this@MainActivity, muted)
             }
         }
-        // Push-to-talk: big, and unmistakable while held (green, not the red of the microphone button), but
-        // green only while the microphone is really live; held while it is off, it says so in grey.
-        // The look changes in the same branches that call setPtt (and when the microphone changes while held),
-        // so look and state cannot disagree.
-        val talkHeight = (Limits.TALK_BUTTON_HEIGHT_DP * resources.displayMetrics.density).toInt()
-        val talk = Button(this).apply {
-            isAllCaps = false
-            textSize = 28f
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, talkHeight)
-                .apply { topMargin = pad; bottomMargin = pad }
-            showTalkLook(this, false)
-            setOnTouchListener { v, e ->
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        BrainLink.setPtt(true); v.isPressed = true; showTalkLook(this, true)
-                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        BrainLink.setPtt(false); v.isPressed = false; showTalkLook(this, false)
-                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY_RELEASE)
-                        v.performClick()
-                    }
-                    MotionEvent.ACTION_CANCEL -> { BrainLink.setPtt(false); v.isPressed = false; showTalkLook(this, false) }
-                }
-                true
-            }
-        }
+        val talk = TalkButton(this)
         talkButton = talk
         val micNote = TextView(this).apply {
             textSize = 13f
@@ -122,14 +93,20 @@ class MainActivity : Activity(), BrainLink.Listener {
             addView(poke)
             addView(micButton)
             if (MicFactory.BUILT) {
-                addView(talk)
+                addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = pad; bottomMargin = pad })
                 addView(micNote)
             }
             addView(echoButton)
             addView(arCheck)
             addView(logView)
         }
-        setContentView(ScrollView(this).apply { addView(column) })
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(SessionBanner(this@MainActivity),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(ScrollView(this@MainActivity).apply { addView(column) })
+        })
 
         val (host, port) = LinkSettings.load(this)
         target.setText("$host:$port")
@@ -154,18 +131,8 @@ class MainActivity : Activity(), BrainLink.Listener {
     }
 
     override fun onPause() {
-        BrainLink.setPtt(false)  // a held button must not stay held when the screen goes away
-        talkButton?.let { it.isPressed = false; showTalkLook(it, false) }
+        talkButton?.release()  // a held button must not stay held when the screen goes away
         super.onPause()
-    }
-
-    /** See [TalkLook]: green LISTENING only while held and the microphone is live. */
-    private fun showTalkLook(b: Button, held: Boolean) {
-        talkHeld = held
-        val look = TalkLook.of(held, micLive)
-        b.text = look.label
-        b.setBackgroundColor(look.argb)
-        b.setTextColor(Color.WHITE)
     }
 
     override fun onMic(live: Boolean, muted: Boolean, note: String) = runOnUiThread {
@@ -175,7 +142,6 @@ class MainActivity : Activity(), BrainLink.Listener {
         micButton.setBackgroundColor(if (live) Color.rgb(200, 20, 20) else Color.rgb(120, 120, 120))
         micButton.setTextColor(Color.WHITE)
         micButton.isEnabled = MicFactory.BUILT
-        talkButton?.let { showTalkLook(it, talkHeld) }  // the microphone went on or off while the button is held
     }
 
     override fun onDestroy() {

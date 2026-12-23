@@ -18,7 +18,7 @@ can and cannot promise. Code: `brain/obs/`. Limits: `brain/limits.py` (the `OBS_
     python -m brain serve --supervised         # restart the brain if it dies unexpectedly (see the crash barrier)
 
 `watch` filters: `--component agent` (repeatable), `--level WARNING` (minimum), `--type 'tool.*'` (glob,
-repeatable), `--session s-...`, `--turn t-3`, `--since 10m` (or `2h`, `1d`, or `2026-11-13T10:00`).
+repeatable), `--session s-...`, `--turn t-3`, `--run r-...`, `--since 10m` (or `2h`, `1d`, or `2026-11-13T10:00`).
 `--detail` shows every field. Without `--follow` it replays the saved files, so any session can be read
 after the fact; `--source <folder or events-*.jsonl file>` reads files copied elsewhere.
 
@@ -43,7 +43,8 @@ One JSON line per event (`brain/obs/events.py`):
 | `level` | DEBUG, INFO, WARNING, ERROR, CRITICAL |
 | `comp` | component: transport, body, agent, config, egress, obs, supervisor, launcher, brain, demo, model, speech, identity |
 | `type` | the decision point (the catalogue below) |
-| `session`, `turn` | correlation ids: a body connection's session id; an agent turn id (from P0-07) |
+| `run` | this run of the brain (`r-<UTC date>-<time>-<4 hex>`), new at each start; events before 23 Dec 2026 have none |
+| `session`, `turn` | correlation ids: a body connection's session id; an agent turn id (from P0-07). Turn, utterance and image ids start with the run id, so a stored one never repeats; `watch` shows them without it |
 | `msg` | a short sentence |
 | `f` | bounded, redacted fields |
 
@@ -62,11 +63,12 @@ lists them too (`event_type.*`), so adding or removing one is reviewed.
   `body.not_supported`, `body.request`, `queue.drop`, `validation.failed`.
 - Agent: `tool.call` (names, types and sizes of the arguments, never values), `tool.result`, `tool.refused`,
   `tool.timeout`, `tool.shut_off`, `tool.failed`, `channel.decision`, `sensitivity.decision`, `turn.start`,
+  `agent.picture`, `picture.approval` (id, number, outcome, wait and size, never what it shows), `picture.file_kept`,
   `turn.end` (the agent loop, `python -m brain chat`, and demo-trace; `turn.end` carries the outcome code).
 - Process and config: `config.loaded`, `config.error`, `startup.self_test`, `startup.refused`,
   `egress.denied`, `brain.start`, `brain.stop`, `process.crash`, `probe.result`, `pair.result`.
 - The pipeline itself: `obs.started`, `obs.sink_failed`, `obs.sink_recovered`, `obs.dropped`,
-  `obs.bad_event`, `health.change`, `state.loaded`, `state.quarantined`, `state.save_failed`.
+  `obs.bad_event`, `health.change`, `state.loaded`, `state.quarantined`, `state.unreadable`, `state.save_failed`.
 - Crash barrier: `supervisor.started`, `supervisor.crashed`, `supervisor.restart`, `supervisor.gave_up`,
   `supervisor.fatal`, `supervisor.stopped`, `launcher.start`, `launcher.exit`, `launcher.restart`,
   `launcher.gave_up`.
@@ -186,7 +188,8 @@ only by `chat`; its counters live in `data/state.json`), `disk` (free space unde
 - **State across a restart**: `data/state.json` (session id, start count, the request and spend
   counters of the spend guard, pending request ids) is written atomically (temporary file, then replace)
   and checked on load; a corrupt, oversize or wrong file is quarantined (`state.corrupt-*.json`, at most
-  `STATE_QUARANTINE_KEPT`) and replaced by defaults, never a crash.
+  `STATE_QUARANTINE_KEPT`) and replaced by defaults, never a crash. A file that exists but cannot be read is tried
+  `STATE_READ_TRIES` times, then left as it is for that run (`state.unreadable`).
 
 ### Honest limits
 

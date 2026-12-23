@@ -297,6 +297,7 @@ class SimBody(Body):
         t0 = time.monotonic()
         _, data = self._images[self._image_count % len(self._images)]
         self._image_count += 1
+        image_id = f"{obs.LOG.run_id}-sim-img-{self._image_count}"
         encoding, width, height = sim_assets.image_size(data)
         if max(width, height) > max_edge_px:
             if encoding != "png":
@@ -306,11 +307,11 @@ class SimBody(Body):
         back = self.camera is CameraFacing.BACK
         pose = self.pose_now() if back and Capability.POSE in self._capabilities else None
         t = now_us()
-        obs.emit("body.frame", "camera still", body="sim", image_id=f"sim-img-{self._image_count}", encoding=encoding,
+        obs.emit("body.frame", "camera still", body="sim", image_id=image_id, encoding=encoding,
                  width_px=width, height_px=height, size_bytes=len(data), camera=self.camera.value)
         # A front still has no world tracking (protocol/v0.md 4.6): no pose and no tracking state.
         tracking = None if pose is None else pose.tracking
-        return Image(f"sim-img-{self._image_count}", encoding, width, height, data, t, t + self.clock_offset_us, pose,
+        return Image(image_id, encoding, width, height, data, t, t + self.clock_offset_us, pose,
                      tracking, round((time.monotonic() - t0) * 1000), self.camera)
 
     # ---- microphone ------------------------------------------------------------------------------

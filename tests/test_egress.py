@@ -371,6 +371,9 @@ ALLOWED = {
     "voice/stt.py": {"subprocess"},  # the one-time CUDA self-test of `[stt] device = "auto"` runs in a child (P2-04)
     "obs/launcher.py": {"subprocess"},  # `serve --supervised` starts the brain itself as a child (X-02)
 }
+# The one call outside the chokepoint that starts another program, and only that call: the picture viewer that shows Jeff
+# a picture before he approves it (card P1-02). It takes a .jpg the brain itself just wrote; tests/test_picture_approval.py.
+ALLOWED_CALLS = {"vision/showpicture.py": {"startfile"}}
 
 
 YAML_UNSAFE = {"unsafe_load", "unsafe_load_all", "full_load", "full_load_all"}
@@ -423,7 +426,7 @@ def imports_and_calls(source: str) -> tuple[set[str], set[str]]:
     return modules, calls
 
 
-def lint(root: Path, allowed: dict[str, set[str]]) -> list[str]:
+def lint(root: Path, allowed: dict[str, set[str]], allowed_calls: dict[str, set[str]] | None = None) -> list[str]:
     bad = []
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root).as_posix()
@@ -433,12 +436,13 @@ def lint(root: Path, allowed: dict[str, set[str]]) -> list[str]:
         for module in sorted(used - allowed.get(rel, set())):
             bad.append(f"{rel}: imports {module}")
         if rel != "egress.py":
-            bad += [f"{rel}: calls {c}" for c in sorted(calls)]
+            bad += [f"{rel}: calls {c}" for c in sorted(calls - (allowed_calls or {}).get(rel, set()))]
     return bad
 
 
 def test_only_the_chokepoint_imports_network_or_process_libraries():
-    assert lint(BRAIN, ALLOWED) == []
+    assert lint(BRAIN, ALLOWED, ALLOWED_CALLS) == []
+    assert lint(BRAIN, ALLOWED) == ["vision/showpicture.py: calls startfile"]  # the exception is used, and is the only one
 
 
 def test_the_lint_catches_each_way_of_reaching_out(tmp_path):

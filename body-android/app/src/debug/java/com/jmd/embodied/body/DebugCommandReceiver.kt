@@ -18,6 +18,7 @@ import android.util.Log
  *   ... -a com.jmd.embodied.body.debug.RECONNECT
  *   ... -a com.jmd.embodied.body.debug.STOP
  *   ... -a com.jmd.embodied.body.debug.UNPAIR
+ *   ... -a com.jmd.embodied.body.debug.LIMITS [--ei timer_s 60] [--ef temp_c 30]  (tighter session limits, one session)
  *   ... -a com.jmd.embodied.body.debug.POKE     (the Poke button: a `poke` event, at most one per 3 s)
  *   ... -a com.jmd.embodied.body.debug.SPEAK    (says a short test phrase locally; no brain needed)
  */
@@ -69,6 +70,12 @@ class DebugCommandReceiver : BroadcastReceiver() {
                 val bytes = (extras?.getInt("bytes", 100 * 1024) ?: (100 * 1024)).coerceIn(0, BrainLink.MAX_ECHO_BYTES)
                 BrainLink.runEcho(count, bytes)
                 resultData = "echo $count x $bytes"
+            }
+            "LIMITS" -> {
+                val timer = extras?.getInt("timer_s", 0)?.takeIf { it > 0 }?.let { it * 1000L }
+                val temp = if (extras?.containsKey("temp_c") == true) extras.getFloat("temp_c", Float.NaN).toDouble() else null
+                Watchdog.tighten(timer, temp)
+                resultData = "limits tightened"
             }
             "POKE" -> { BrainLink.poke(); resultData = "poke requested" }
             "SPEAK" -> { AndroidSpeech.speakTest(ctx, TEST_PHRASE); resultData = "speaking" }

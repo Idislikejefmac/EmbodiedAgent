@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from ..limits import OBS_VIEW_LINE_MAX_BYTES, OBS_VIEW_POLL_S
-from .events import LEVELS
+from .events import LEVELS, without_run
 from .health import format_panel, read_snapshot
 from .pipeline import EVENT_FILE_PREFIX, EVENT_FILE_SUFFIX
 from .redact import clean_text
@@ -78,7 +78,8 @@ class Filter:
     min_level: int = 0
     types: tuple[str, ...] = ()
     session: str | None = None
-    turn: str | None = None
+    turn: str | None = None  # the whole id, or without its run (`t-3`)
+    run: str | None = None
     since: float | None = None
 
     def matches(self, e: Mapping[str, Any]) -> bool:
@@ -90,7 +91,9 @@ class Filter:
             return False
         if self.session is not None and e.get("session") != self.session:
             return False
-        if self.turn is not None and e.get("turn") != self.turn:
+        if self.run is not None and e.get("run") != self.run:
+            return False
+        if self.turn is not None and self.turn not in (e.get("turn"), without_run(str(e.get("turn")), e.get("run"))):
             return False
         if self.since is not None:
             t = _epoch(e.get("ts"))
@@ -141,11 +144,12 @@ def format_event(e: Mapping[str, Any], *, detail: bool = False) -> str:
     f: dict[str, Any] = raw_f if isinstance(raw_f, dict) else {}
     if not detail:
         fields = " ".join(f"{clean_text(str(k), 30)}={_fmt_value(v)}" for k, v in list(f.items())[:10])
-        return (f"{clock} {level:<7} {comp:<10} {etype:<22} {'[' + '|'.join(corr) + '] ' if corr else ''}"
+        line = (f"{clock} {level:<7} {comp:<10} {etype:<22} {'[' + '|'.join(corr) + '] ' if corr else ''}"
                 f"{msg}{'  ' + fields if fields else ''}")
+        return without_run(line, e.get("run"))
     lines = [f"{clean_text(str(ts), 40)}  {level}  {comp}  {etype}  seq={_fmt_value(e.get('seq'))} "
              f"mono={_fmt_value(e.get('mono'))}",
-             f"    session={_fmt_value(e.get('session'))} turn={_fmt_value(e.get('turn'))}",
+             f"    run={_fmt_value(e.get('run'))} session={_fmt_value(e.get('session'))} turn={_fmt_value(e.get('turn'))}",
              f"    {msg}"]
     lines += [f"    {clean_text(str(k), 40)}: {_fmt_value(v)}" for k, v in f.items()]
     return "\n".join(lines)

@@ -7,7 +7,8 @@
 
 Typed lines are LOCAL_CONSOLE turns (the privileged channel), unless --as-app. Console commands:
 `/poke` (SimBody: raise the body's poke event; a real body has its own button), `/look <question>` (a
-careful-look turn: the code takes a picture and uses the careful-looking model), `/quit`. End of input
+careful-look turn: the code takes a picture and uses the careful-looking model), `/quit`. A picture is shown on this
+screen and reaches the model only if approved here ("y" and its number; brain/vision/approval.py). End of input
 also ends the session. The live trace of events is shown unless --quiet (the event files are written too:
 `python -m brain watch --follow` in another console shows the same).
 
@@ -19,61 +20,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-import threading
-import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from . import obs
-from .agent.budget import PriceTable, SpendGuard
+from .agent.budget import SpendGuard
 from .agent.loop import Agent, PokeGate, TurnInput, TurnResult
 from .agent.model import ModelClient
 from .agent.tools import Caller, InputSource
-from .config import Config, ConfigError
+from .companion import (Console, StartRefused, build_companion, live_model, load_basics, printable, queue_lines,
+                        stdin_lines, stdin_source)
+from .config import Config
 from .body.base import Body
 from .body.types import ADAPTER_EVENT_NAMES, Image
-from .limits import CONSOLE_MAX_CHARS
 from .obs.viewer import format_event
+from .vision.approval import Show
 
 log = logging.getLogger("brain.chat")
 
 HELP = "commands: /poke  /look <question>  /quit   (anything else is said to the agent)"
-STDIN_READ_CHARS = CONSOLE_MAX_CHARS * 4  # one read; a longer line is cut here and its rest discarded
-
-
-def printable(text: str) -> str:
-    """Model or body text made safe for the terminal: control and invisible characters removed (new lines kept)."""
-    return "".join(c for c in text if c == "\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
-
-
-def stdin_lines(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[str | None]) -> threading.Thread:
-    """Read lines from stdin in a daemon thread (so a blocked read never keeps the process alive); each line
-    goes to `queue`, at most STDIN_READ_CHARS of it; None marks the end of input."""
-
-    def read() -> None:
-        try:
-            while True:
-                chunk = sys.stdin.readline(STDIN_READ_CHARS)
-                if not chunk:
-                    break
-                if not chunk.endswith("\n") and len(chunk) >= STDIN_READ_CHARS:
-                    while True:  # discard the rest of an over-long line
-                        more = sys.stdin.readline(STDIN_READ_CHARS)
-                        if not more or more.endswith("\n"):
-                            break
-                loop.call_soon_threadsafe(queue.put_nowait, chunk.rstrip("\r\n"))
-        except (OSError, ValueError, UnicodeDecodeError) as e:
-            log.warning("console input ended: %s", type(e).__name__)
-        finally:
-            try:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-            except RuntimeError:  # swallowed: the event loop already closed; nothing waits for input any more
-                pass
-
-    thread = threading.Thread(target=read, name="console-input", daemon=True)
-    thread.start()
-    return thread
 
 
 @dataclass
@@ -218,78 +184,19 @@ class ChatSession:
         return 0
 
 
-async def queue_lines(queue: asyncio.Queue[str | None]) -> AsyncIterator[str | None]:
-    while True:
-        item = await queue.get()
-        yield item
-        if item is None:
-            return
-
-
-class StartRefused(Exception):
-    """A deliberate fail-closed refusal to start the chat (the message says why and what to do)."""
-
-
-async def live_model(config: Config, prices: PriceTable) -> tuple[ModelClient, str]:
-    """The real model client for --live, after every start check; StartRefused if any fails. Returns the client
-    and the key (for the prompt capture's redaction list; never shown)."""
-    from .agent.model import THINKING_OFF_MODELS, AnthropicModel, ModelFailure
-    from .egress import EgressDenied, anthropic_api_key, build_anthropic_client
-
-    if not config.models.allow_live_calls:
-        raise StartRefused("live model calls are not allowed: set [models] allow_live_calls = true in config.toml "
-                           "to consent to paid calls (spend is capped by [caps])")
-    profile = config.profile
-    try:  # a named profile reads its own .env only (never the environment or the root .env): docs/profiles.md
-        key = anthropic_api_key() if profile.is_default else profile.api_key("ANTHROPIC_API_KEY")
-    except ConfigError as e:
-        raise StartRefused(f"the .env file cannot be read: {e}") from None
-    if not key:
-        raise StartRefused("no ANTHROPIC_API_KEY in .env or the environment; add one (see docs/cost-estimate.md)"
-                           if profile.is_default else
-                           f"no ANTHROPIC_API_KEY in {profile.env_path}; put your key there (see docs/profiles.md). "
-                           "A key set elsewhere on this computer is not used for a profile")
-    for model_id in (config.models.live_conversation, config.models.careful_looking):
-        if model_id not in prices.models:
-            raise StartRefused(f"model {model_id!r} has no price in brain/agent/prices.json, so its cost cannot be "
-                               "capped; add its prices first")
-    if config.models.live_thinking == "off" and config.models.live_conversation not in THINKING_OFF_MODELS:
-        raise StartRefused(f"[models] live_thinking = \"off\" is not known to work with "
-                           f"{config.models.live_conversation!r}; set it to \"on\"")
-    try:
-        client = build_anthropic_client(key)
-    except EgressDenied:
-        raise StartRefused("api.anthropic.com is not in config.toml [egress] allowed_hosts") from None
-    model = AnthropicModel(client)
-    try:
-        listed = await model.list_models()
-    except ModelFailure as e:
-        await model.aclose()
-        raise StartRefused(f"the model list could not be read ({e.code}); not starting the live loop") from None
-    missing = [m for m in (config.models.live_conversation, config.models.careful_looking) if m not in listed]
-    if missing:
-        await model.aclose()
-        raise StartRefused(f"configured model(s) {missing} are not offered by the API for this key; check [models]")
-    return model, key
-
-
 async def run_chat(config: Config, body: Body, *, options: ChatOptions,
-                   lines: AsyncIterator[str | None] | None = None, out: Callable[[str], None] = print) -> int:
+                   lines: AsyncIterator[str | None] | None = None, out: Callable[[str], None] = print,
+                   show_picture: Show | None = None) -> int:
     """Build the agent (model, spend guard, capture, registry over `body`) and run the console session.
-    Returns 0, or EXIT_REFUSED (2) after a fail-closed refusal at start."""
-    from .agent.body_tools import register_body_tools
-    from .agent.budget import PriceError, load_prices
-    from .agent.capture import PromptCapture
-    from .agent.loop import AgentSettings, PromptError, load_household, load_system_prompt
+    `show_picture` puts a picture on this screen for approval (default: this computer's viewer, and only when standard
+    input is a console). Returns 0, or EXIT_REFUSED (2) after a fail-closed refusal at start."""
+    from .agent.budget import PriceError, speech_usage_line
+    from .agent.loop import PromptError
     from .agent.scripted import ScriptedModel
-    from .agent.tools import ToolRegistry
-    from .obs.runtime import ObsRuntime
     from .voice.tts import SentenceSpeech
 
     try:
-        prompt = load_system_prompt()
-        household = load_household(config.paths.data_dir)
-        prices = load_prices()
+        basics = load_basics(config)
     except (PromptError, PriceError) as e:
         obs.emit("startup.refused", "the agent cannot start", reason=type(e).__name__)
         out(f"chat refused to start: {e}")
@@ -298,7 +205,7 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
     model: ModelClient
     if options.live:
         try:
-            model, key = await live_model(config, prices)
+            model, key = await live_model(config, basics.prices)
         except StartRefused as e:
             obs.emit("startup.refused", "the live model loop refused to start", reason="live_check")
             out(f"chat refused to start: {e}")
@@ -306,36 +213,45 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
         secrets.append(key)
     else:
         model = ScriptedModel()
-    data_dir = config.paths.data_dir
-    rt = ObsRuntime(data_dir, log=obs.LOG, board=obs.HEALTH, session_id="")
-    rt.start()
-    guard = SpendGuard(config.caps, prices, rt.state, persist=options.live)
-    guard.start()
-    capture = PromptCapture(data_dir, enabled=config.logging.full_prompts, max_mb=config.logging.capture_max_mb,
-                            max_days=config.logging.capture_max_days, secrets=secrets)
-    registry = ToolRegistry()
-    register_body_tools(registry, body)
-    agent = Agent(registry, model, guard, settings=AgentSettings.from_config(config), prompt=prompt, capture=capture,
-                  household=household)
+    try:
+        companion = build_companion(config, body, basics, model, live=options.live, capture=config.logging.full_prompts,
+                                    secrets=secrets)
+    except BaseException:  # broad-except: whatever stopped the start, the model client is closed; then raised again
+        await model.aclose()
+        raise
+    agent, guard = companion.agent, companion.guard
+
+    def show(text: str) -> None:
+        out(companion.short(text))
+
     speech = SentenceSpeech(body, agent.speak_line)  # replies are spoken a sentence at a time as they stream (P2-05)
     agent.speech = speech
-    session = ChatSession(agent, body, guard, options=options, out=out)
+    session = ChatSession(agent, body, guard, options=options, out=show)
     obs.LOG.add_sink(session.show_event)
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    console: Console | None = None
     try:
         async with body:
-            out(f"chat: model {'live ' + config.models.live_conversation if options.live else 'scripted (no key, no spend)'}"
-                f"; body {body.name}; typed lines are {'APP' if options.as_app else 'CONSOLE'} turns; prompt capture "
-                f"{'on (data/capture, private)' if capture.enabled else 'off'}")
-            out(HELP)
-            if lines is None:
-                stdin_lines(asyncio.get_running_loop(), queue)
-                lines = queue_lines(queue)
-            return await session.run(lines)
+            show(f"chat: model {'live ' + config.models.live_conversation if options.live else 'scripted (no key, no spend)'}"
+                 f"; body {body.name}; typed lines are {'APP' if options.as_app else 'CONSOLE'} turns; prompt capture "
+                 f"{'on (data/capture, private)' if companion.capture.enabled else 'off'}")
+            if options.live:
+                for line in guard.start_lines():
+                    show(line)
+            show(HELP)
+            console = Console(stdin_source() if lines is None else lines, out=show)
+            console.start()
+            show(companion.ask_about_pictures(console, show_picture, typed_here=lines is None))
+            return await session.run(console.lines())
     finally:
         obs.LOG.remove_sink(session.show_event)
+        if console is not None:
+            await console.aclose()
         await speech.aclose()
-        await model.aclose()
-        rt.stop()
+        await companion.aclose()
         if options.live:
-            out(f"spend: {guard.summary()}")
+            show(f"spend: {guard.summary()}")
+            show(speech_usage_line(0.0, 0, agent.spoken_chars))
+
+
+__all__ = ["HELP", "ChatOptions", "ChatSession", "StartRefused", "live_model", "printable", "queue_lines", "run_chat",
+           "stdin_lines"]

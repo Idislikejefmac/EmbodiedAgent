@@ -110,3 +110,37 @@ Reads the JPEG and PNG files in the folder in place (never changes them; links, 
 box size, blur, light, frontal, quality) and writes ONE `contact_sheet.jpg` with the boxes drawn on (green: would be
 embedded, orange: too small, red: below the quality floor) into a new folder `data/face_sheet_<time>/`. The sheet shows
 real faces: look at it, then delete that folder. Nothing is sent anywhere, no model call, no embedding is written.
+
+## Enrolment (P3-03)
+
+Console only, with `talk` and other body commands stopped. The person must already be added and have recorded face
+consent (`people add`, `people consent`). Code: `brain/identity/enrol.py`; tests: `tests/test_face_enrol.py`.
+
+    .\.venv\Scripts\python -m brain enrol seed p_... [--seed-name "Name In digiKam"]
+    .\.venv\Scripts\python -m brain enrol live p_... --body phone --light "evening lamp" --wait 300 [--stills 6]
+    .\.venv\Scripts\python -m brain enrol list [p_...] [--all]
+
+Numbers only: no photograph is written or kept. A refused run saves no template. (Opening the registry still does its
+own housekeeping, as any `people` command does: a daily date stamp, due purges, a layout upgrade.) Thresholds are in
+`brain/limits.py` ("face enrolment"), all provisional.
+
+- **Seed.** Near-exact copies (cosine 0.9999) count once. The person's reference is the component-wise median of
+  their vectors. If the set's median cosine to another person's reference (from the seed or the registry) is 0.363 or
+  more, the import is refused. A vector is dropped as possibly the other person when its cosine to another person's
+  median is 0.363 or more, or at least 0.30 and within 0.10 of, or above, its cosine to their own; otherwise as an
+  outlier when its cosine to their own is under 0.40. A fixed shuffle holds back 20% (at most 60) as the test set,
+  never matched against. From the rest, spherical k-means picks 30 (one nearest each cluster centre). Fewer than 15
+  usable: nothing is saved. A second import is refused (withdraw and re-record consent to start again). digiKam does
+  not tie a vector to its face box, so a wrongly tagged face can only be caught as an outlier or as the other person.
+  The model recorded is digiKam's; the date is the import date.
+- **Live.** Up to 8 poses (6 by default) are spoken by the body and printed. Each waits 3.5 s, then up to 3 stills;
+  one counts only with exactly one face in view and that face "ok". Then: the run is refused if it does not look like
+  the templates the person already has (median cosine under 0.363), or if it looks like someone held under another id
+  (median cosine 0.363 or more to their reference); a still at 0.363 or more to another person is dropped; so is one
+  under 0.363 to the run's median. Fewer than 3 left: nothing
+  is saved. Live templates are all for matching.
+- **Someone else's face.** The check against other people includes those who have paused recognition, so a paused
+  person's face cannot be stored under another id. The refusal never says whose face it resembles
+  ([`privacy.md`](privacy.md)). People staged for deletion are not checked against.
+- **List.** Per source and model: count, date range, quality range; "DUE FOR REFRESH" after 365 days. `--all` gives
+  one line per template. No numbers of a face are printed.

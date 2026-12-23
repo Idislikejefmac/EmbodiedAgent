@@ -1,7 +1,7 @@
 """What must survive a restart (card X-02 step 8): data/state.json, written atomically, checked on load.
 
-Held today: the run's session id, how many times the brain has started, request and spend counters
-(placeholders until card P0-07 step 9's spend guard fills them) and pending request ids. It is small
+Held today: the run's session id, how many times the brain has started, the spend guard's request and spend
+counters (brain/agent/budget.py) and pending request ids. It is small
 and never holds secrets, prompts or personal data.
 
 - **Atomic**: written to a temporary file and os.replace'd (brain/obs/files.py), so a kill or power cut
@@ -9,8 +9,12 @@ and never holds secrets, prompts or personal data.
 - **Checked on load**: a file over STATE_FILE_MAX_BYTES, not UTF-8 JSON, of another schema version, or with
   any field of the wrong type or range is QUARANTINED (renamed `state.corrupt-<time>.json`, at most
   STATE_QUARANTINE_KEPT kept), reported with a `state.quarantined` event, and replaced by defaults. Loading
-  never raises and never refuses to start: losing a counter is safer than not starting. (The spend guard of
-  P0-07 must therefore treat a reset counter conservatively, for example by also reading its request log.)
+  never raises and never refuses to start: losing a counter is safer than not starting. The lost spend is not
+  forgotten: every later save carries `spend_unknown`, and the spend guard then refuses paid calls until someone
+  at this computer deletes the file (card P1-04).
+- **Not readable is not bad**: a file that exists but cannot be opened (another program holds it for a moment) is
+  tried STATE_READ_TRIES times. If that fails it is left where it is, reported with `state.unreadable`, and this run
+  neither saves over it nor makes paid calls; the next start reads it again.
 """
 
 from __future__ import annotations
@@ -24,8 +28,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..limits import SPEND_CAP_SANITY_MAX, STATE_FILE_MAX_BYTES, STATE_PENDING_MAX, STATE_QUARANTINE_KEPT
-from .files import atomic_write_text, read_capped
+from ..limits import (SPEND_CAP_SANITY_MAX, STATE_FILE_MAX_BYTES, STATE_PENDING_MAX, STATE_QUARANTINE_KEPT,
+                      STATE_READ_RETRY_S, STATE_READ_TRIES)
+from .files import UNREADABLE, atomic_write_text, read_capped
 
 STATE_FILE = "state.json"
 STATE_SCHEMA = 1
@@ -45,6 +50,7 @@ class BrainState:
     day: str = ""  # YYYY-MM-DD of spend_usd_today
     pending_request_ids: tuple[str, ...] = field(default=())
     saved_at: float = 0.0
+    spend_unknown: bool = False  # an earlier file was quarantined, so the spend counters above are not the whole spend
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -74,6 +80,8 @@ def _problem(raw: object) -> str | None:
         v = raw.get(name, 0.0)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= high:
             return f"{name}: not a number in range"
+    if not isinstance(raw.get("spend_unknown", False), bool):
+        return "spend_unknown: not true or false"
     ids = raw.get("pending_request_ids", [])
     if not isinstance(ids, list) or len(ids) > STATE_PENDING_MAX or not all(
             isinstance(i, str) and _ID.match(i) for i in ids):
@@ -89,17 +97,31 @@ class StateStore:
         self._emit = emit
         self.state = BrainState()
         self.save_failures = 0
+        self.unreadable = False  # the file is there but could not be read: never saved over
+        self.quarantined = False  # this store found a bad file: what it held is unknown
 
     def _event(self, etype: str, msg: str, **fields: Any) -> None:
         if self._emit is not None:
             self._emit(etype, msg, **fields)
 
+    def _held(self, why: str) -> bool:
+        """A real file the system would not let us read. A folder of that name is no state file: that is quarantined."""
+        return why.startswith(UNREADABLE) and not self.path.is_dir()
+
     def load(self) -> BrainState:
-        """Read the file; on any problem quarantine it and use defaults. Never raises."""
+        """Read the file; if what it holds is bad quarantine it and use defaults. Never raises."""
         data, why = read_capped(self.path, STATE_FILE_MAX_BYTES)
+        for _ in range(STATE_READ_TRIES - 1):
+            if not self._held(why):
+                break
+            time.sleep(STATE_READ_RETRY_S)
+            data, why = read_capped(self.path, STATE_FILE_MAX_BYTES)
+        self.unreadable = self._held(why)
         if data is None:
             if why == "missing":
                 self._event("state.loaded", "no state file yet; starting fresh", fresh=True)
+            elif self.unreadable:
+                self._event("state.unreadable", "state file cannot be read; left as it is, paid calls refused", problem=why)
             else:
                 self._quarantine(why)
             self.state = BrainState()
@@ -122,7 +144,12 @@ class StateStore:
                     pending=len(self.state.pending_request_ids))
         return self.state
 
+    @property
+    def spend_unknown(self) -> bool:
+        return self.quarantined or self.unreadable or self.state.spend_unknown
+
     def _quarantine(self, why: str) -> None:
+        self.quarantined = True
         target = self.path.with_name(f"state.corrupt-{datetime.now():%Y%m%d-%H%M%S}-{time.monotonic_ns() % 10**6}.json")
         moved = True
         try:
@@ -149,7 +176,9 @@ class StateStore:
 
     def save(self) -> bool:
         """Write the state atomically. Returns False (and reports) on failure; never raises."""
-        self.state = replace(self.state, saved_at=time.time())
+        if self.unreadable:  # reported by load; saving would destroy the counters nobody has read
+            return False
+        self.state = replace(self.state, saved_at=time.time(), spend_unknown=self.spend_unknown)
         try:
             atomic_write_text(self.path, json.dumps(self.state.to_json(), indent=1))
         except OSError as e:

@@ -4,7 +4,7 @@ Written 15 Nov 2026. Code: `brain/agent/loop.py` (the loop), `brain/agent/model.
 streamed-reply gate), `brain/egress.py` (the one model API client factory), `brain/agent/budget.py` and
 `brain/agent/prices.json` (the interim spend guard), `brain/agent/capture.py` (development prompt capture),
 `brain/agent/prompts/system_v1.md` (system prompt v1; `system_v0.md` is the earlier one, not used), `brain/agent/scripted.py` (the scripted stand-in model),
-`brain/chat.py` (the console). Limits: `brain/limits.py`, section A.4.
+`brain/chat.py` (the console), `brain/companion.py` (what `chat` and `talk` share: the builder and the console). Limits: `brain/limits.py`, section A.4.
 
 ## Run it
 
@@ -43,9 +43,12 @@ The real-vendor test (one tiny Haiku call, its own $0.02 cap) runs only on reque
     python -m brain talk --body phone --stand-in   # a stand-in answers: no key, no network, no spend
 
 `brain/talk.py` wires push-to-talk, local speech to text, this loop and streamed speech. What is heard is APP-channel
-content; pictures stay withheld; the spend guard, egress guard and tool allowlist are the same objects as in `chat --live`.
+content; a picture needs a yes at this console ("Pictures" below); the spend guard, egress guard and tool allowlist are the same objects as in `chat --live`.
 A press while it thinks or talks interrupts. Ctrl+C (or TALK_MAX_S) stops the current call and drops waiting
-utterances, so no further call starts. The body's Poke button does nothing here.
+utterances, so no further call starts. What is typed at this computer is not sent to the agent: `/quit` stops `talk`, and a
+line answers a question if one waits. `Console.ask` and `Console.confirm` (`brain/companion.py`) put a question there: the
+next line typed after it is the answer; silence for CONSOLE_ASK_TIMEOUT_S, the end of input and anything but "y" or "yes"
+mean no. The picture approval asks this way. The body's Poke button does nothing here.
 
 A press before an answer has begun (the words are still being decoded, or wait behind another turn) holds those words and
 joins them to the next utterance, so no paid call is made while the person speaks. A tap with no words leaves them held
@@ -53,9 +56,16 @@ for the next ones. An utterance cut at the longest length is answered after the 
 be processed ends the open utterance with what it has and listening goes on; TALK_CHUNK_FAILURES_MAX in a row end `talk`.
 
 **Times.** Each spoken turn prints a line and emits `turn.timing`: ms from the button's release to the transcript
-(`heard_ms`), the model's first text (`first_delta_ms`), its first complete sentence (`first_sentence_ms`) and the first
-audio (`first_audio_ms`); null means it did not happen or was not reported. The release is known to one microphone chunk
-(80 ms), and release and first audio carry the clock-offset error. The end prints medians over finished turns.
+(`heard_ms`), the model request sent (`request_ms`), the model's first text (`first_delta_ms`), its first complete
+sentence (`first_sentence_ms`), that sentence handed to the body (`handed_ms`) and the first audio (`first_audio_ms`);
+null means it did not happen or was not reported. The release is known to one microphone chunk (80 ms), and release and
+first audio carry the clock-offset error. The end prints medians over finished turns.
+
+**Latency report** (P2-06). `python tools/latency_report.py` reads only the event files and prints each turn's marks,
+the median and 90th percentile of each stage, which marks are missing and the clock estimate. Choose with `--run ID` or
+`--since` / `--until` (default: the newest run with spoken turns); `--logs` for another data folder. Turns that did not
+end `ok`, or whose speech was cancelled, are listed but left out of the statistics. The plan's speech_end and
+utterance_ended are the release here; speaker_id_done has no source until P3-07.
 
 **Thinking.** `[models] live_thinking = "on"` (default) leaves the request as the model's own default: Haiku 5.5 decides
 itself, at effort `low`. `"off"` sends `thinking: {"type": "disabled"}` on conversation turns only (careful looks keep
@@ -65,7 +75,7 @@ theirs: Sonnet 5.5 refuses `disabled`). A conversation model not listed in `THIN
 
     input (console line, body text, Poke, careful look)
       -> turn.start; input cleaned (control and invisible characters removed, [ ] made ( ), cut at CONSOLE_MAX_CHARS)
-         and labelled by the code: [console], [app | unknown speaker], [app event]
+         and labelled by the code: [console], [app | unknown speaker], [app | speaker: ...], [app event]
       -> loop, at most MAX_TURN_TOOL_CALLS tool calls and MAX_TURN_SECONDS:
            spend guard reserve -> model.call_start -> capture request -> stream the reply through the gate
            -> spend guard settle (cost.update) -> model.call_end -> capture reply
@@ -141,9 +151,28 @@ and the request may get HTTP 400 (both models are listed as "possible 400 error"
 kept turns' thinking; leaving out all earlier turns' thinking is allowed outside a tool loop. The turn in progress must
 send its thinking back unchanged while tools run, and does. The cost: the model does not see its earlier reasoning.
 
-**Not solved, cannot happen today:** replacing an old picture (MAX_IMAGES_IN_CONTEXT) in the middle of a turn that has
-already produced thinking would also fail the check. No picture reaches the model until P1-02 wires the approval; that card
-must handle it.
+**Within a turn the request only grows** (23 Dec 2026): from the first model call to the end of the turn the tool list is
+the first call's, no old turn is dropped and no picture is replaced, since each would fail the same check. Old pictures
+(beyond MAX_IMAGES_IN_CONTEXT) are replaced before the first call and when the turn is kept. A turn may add MAX_TURN_IMAGES;
+a later one is left out with a note and nobody is asked to approve it. A tool that is still listed after the turn has become
+APP is refused by the registry as before: the list is what is offered, never what is allowed.
+
+## Who is speaking, and what is around
+
+- `TurnInput.speaker` is the identity layer's word on who spoke. The label names them only when their voice was recognised
+  (`known_speaker`): `[app | speaker: Jeff (face and voice, probable)]`. A face alone, a pending or shared voice, or no
+  answer stays `[app | unknown speaker]`. The same speaker fills `Caller.person_id`, `band` and `evidence`; the channel
+  stays APP. Typed lines and Pokes ignore it.
+- `TurnInput.context` is up to CONTEXT_LINES_MAX short lines written by code from its own records and scores (who is in
+  view, which place), sent as `[context]: ...` beside the clock. They are the system's own words and add no source, so a
+  console turn stays CONSOLE. **Words from a sensor (a transcript, text read in a picture, a note someone dictated) must
+  never go there**: they are app content.
+- Nothing fills either yet (cards P3-04, P3-11, P4-07). The system prompt does not explain them yet: P3-04 adds that.
+
+## Ids
+
+Turn, spoken-utterance, heard-utterance and picture ids start with the run's id (`r-<UTC date>-<time>-<4 hex>-t-3`), so an id
+stored in one run never means something else in the next. The screen shows them without it.
 
 ## The channel rule
 
@@ -173,16 +202,40 @@ prompt says the same, but the registry is the enforcement.
   breakpoint). The cost events show `cache_read_tok` and `cache_write_tok`. A prefix shorter than the model's
   minimum cacheable length is simply not cached.
 - **No picture goes to the model without Jeff's approval for that picture** (13 Dec 2026, "look: ask me each
-  time"; enforced in code since P1-01). `Agent(approve_picture=...)` is asked about each picture, in a turn's input
-  or a tool result; anything but `True`, or an approval that fails, withholds it, and the model gets a one-line
-  note instead (`agent.picture` event either way). The default is no approval, so today every picture is withheld,
-  `/look` included: the console approval that shows Jeff the exact picture is card P1-02's.
+  time"). `Agent(approve_picture=...)` is asked about each picture, in a turn's input or a tool result; anything but
+  `True`, or an approval that fails, withholds it, and the model gets a one-line note instead (`agent.picture` event
+  either way). The default is no approval: every picture is withheld. See "Pictures" below.
 - At most MAX_IMAGES_IN_CONTEXT pictures stay in the context, counting pictures in tool results; older ones are
   replaced by a one-line note. HISTORY_TURNS_MAX finished turns are kept.
 - Thinking blocks are passed back unchanged within a turn and left out once it is finished ("What is kept of a turn").
   A `bad_request` still clears the conversation. Not yet confirmed with the live model.
 
-## The interim spend guard (P0-07 step 9; full guard P1-04)
+### Pictures: from the camera to the model (P1-02)
+
+1. **One owner of the camera** (`brain/vision/frames.py`, `FrameBroker`): the only caller of `Body.capture_image` in
+   `chat` and `talk`. One still at a time; whoever asks meanwhile waits for that one; a still under FRAME_FRESH_S old is
+   used again. It asks for the large still (FRAME_MAX_EDGE_PX) and keeps the last FRAMES_KEPT in memory, PICTURE_KEEP_S
+   each. Later users (faces, places) take stills from it too.
+2. **A shrunk copy** (`model_copy`): the tool's `max_edge` (640 unless the model asks for more), decoded and encoded
+   again as a JPEG. This copy is the tool's picture; the large still never leaves the brain. Needs OpenCV; without it the
+   tool answers with an error.
+3. **Approval** (`brain/vision/approval.py`): the copy is written to `data/look/picture-<n>_<run>.jpg`, opened in this
+   computer's picture viewer, and the console asks. **`y <n>` with that picture's number is the only yes**, so an answer
+   typed late for one picture cannot approve the next; other words are asked again. `n`, a command such as `/quit`, or
+   PICTURE_APPROVAL_TIMEOUT_S without an answer is a no. The file is deleted after the answer. The bytes sent are the bytes that were
+   shown. The viewer's window stays open until you close it: check that its number is the one asked about.
+4. **In the turn**: the body says ASKING_LINE; the time a person takes is not counted against MAX_TURN_SECONDS; pressing
+   the button (or any interrupt) withdraws the question. After one no, the rest of that turn's pictures are withheld
+   without asking. A picture over PICTURE_AGE_NOTE_S old when it is sent comes with its age.
+5. **Afterwards**: an approved picture stays in the conversation, so it is sent again with the next questions, until two
+   newer ones replace it or PICTURE_KEEP_S has passed. The prompt capture stores a hash, never the picture.
+
+Nobody can be asked when standard input is not a console (a pipe, a file): every picture is then withheld and no window
+opens. The start line of `chat` and `talk` says which. Try it free: `python -m brain chat`, then `look`; the scripted
+model is not Claude and the question says so (`talk --stand-in` never asks for a picture). Not built: a time window
+approval (an open question for Jeff), the change detector, and a token figure per picture (the guard counts the worst case, IMAGE_TOKENS_WORST).
+
+## The spend guard (P0-07 step 9, P1-04)
 
 `SpendGuard.reserve` before each request, `settle` after it (`brain/agent/budget.py`):
 
@@ -193,14 +246,17 @@ prompt says the same, but the registry is the enforcement.
 | hard stop | `[caps] hard_stop_usd` ($10) | everything recorded in data/state.json; persisted; never resets by itself (raise it in config.toml, a console edit) |
 | requests per hour | `[caps] requests_per_hour` (300) | a fixed one-hour window; persisted |
 | max_tokens | `[caps] max_tokens` (1,024) | on every request |
+| request size | MODEL_INPUT_TOKENS_MAX (100,000 estimated input tokens) | the oldest turns are dropped before a turn's first call; a request still at the limit, or one that grows to it while tools run, is never sent, and the conversation is cleared so that the next question fits |
 | tool calls per turn | MAX_TURN_TOOL_CALLS (8) | the loop breaker |
 | pictures in context | MAX_IMAGES_IN_CONTEXT (2) | the two-image rule |
 
 - **Reservation**: each request holds its worst case (estimated input at the dearer of the input and cache-write
   rates, plus `max_tokens` of output, times the long-prompt multiplier above the model's threshold) against every
   money cap, counting what is already reserved, so concurrent or runaway calls cannot overshoot. The input
-  estimate is cautious (2 characters a token, where the vendor gives about 2.5 for Haiku 5.5; 3,136 tokens a picture).
-- **Accounting** from the API's usage fields: input, output, cache read, cache write.
+  estimate is cautious (2 UTF-8 bytes a token, where the vendor gives about 2.5 characters for Haiku 5.5; 4,784 tokens a picture; 500 for the
+  tool-use text the API adds).
+- **Accounting** from the API's usage fields: input, output, cache read, cache write. A reply that arrives without its
+  whole usage is charged its reserved worst case.
 - **A failed call is not free.** Whether the API bills a call that timed out or broke off is not documented, so a call
   that was sent and gave no usable reply is charged its reserved worst case (`cost.update` with `estimated`), or its
   reported usage if that is more. Only a request that certainly never ran costs nothing: refused by the egress guard,
@@ -208,11 +264,17 @@ prompt says the same, but the registry is the enforcement.
 - **An interrupted call** is charged its reserved worst case too: thinking is billed as output whether or not it is shown,
   and neither it nor tool-call text is counted while it streams. A reservation is settled exactly once, whatever ends
   the call.
-- **80 percent** (BUDGET_WARN_FRACTION) of a cap: one `budget.check` at WARNING and a spoken line added to the reply.
+- **80 percent** (BUDGET_WARN_FRACTION) of a cap: one `budget.check` at WARNING and a spoken line added to the reply. If that turn fails or is
+  interrupted, the line is said with the next thing that is spoken.
 - **100 percent**: every further request is refused (`budget.stop`, outcome `budget`) and keeps being refused.
-- **Prices**: `brain/agent/prices.json` with `verified_on` (13 Nov 2026, from the plan's table; re-check the pricing
-  page). Older than PRICE_TABLE_MAX_AGE_DAYS (60): a warning at start. An unpriced model is refused.
-- **Persistence**: data/state.json (atomic). A corrupt file is quarantined and the counters restart at zero; the
+- **Speech meter**: seconds turned into text and characters spoken, in the session summary (both engines are free; not
+  counted: "I didn't catch that.", which goes straight to the body).
+- **Prices**: `brain/agent/prices.json` with `verified_on` (23 Dec 2026, compared with the vendor's pricing page), printed
+  when a paid session starts. A date still to come, or a price of zero, refuses to start. Older than PRICE_TABLE_MAX_AGE_DAYS (60): a warning at start. An unpriced model is refused.
+- **Persistence**: data/state.json (atomic). A corrupt file is quarantined and every paid call is refused, across
+  restarts, until someone at this computer deletes `state.json` (counting then restarts at zero: check the vendor console
+  first). A file that is there but cannot be read (held by another program) is retried briefly, then left untouched:
+  paid calls are refused for that run only. A request whose reservation cannot be saved is not sent. A clock set back resets no count. The
   $25 monthly limit on the key in the vendor console is the outer wall. Run one brain command at a time.
 - The scripted model's spend is computed and shown but never recorded (the guard runs in memory only).
 

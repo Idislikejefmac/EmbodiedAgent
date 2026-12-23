@@ -371,7 +371,7 @@ def test_the_summary_uses_finished_turns_only_and_says_what_was_not_measured():
     good = TurnTiming("u1", 0, 400_000, "t1", 900_000, 1_000_000, None, "ok")
     cut = TurnTiming("u2", 0, 9_000_000, "t2", outcome="cancelled")
     lines = summary_lines([good, cut], label="x")
-    assert "1 finished" in lines[0] and "median 0.40 s" in lines[1] and lines[4].endswith("not measured")
+    assert "1 finished" in lines[0] and "median 0.40 s" in lines[1] and lines[-1].endswith("not measured")
     assert summary_lines([cut], label="x") == []
 
 

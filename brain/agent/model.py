@@ -10,6 +10,7 @@ range and at most MAX_MODEL_BLOCKS; tool-call ids of a fixed shape and unique; t
 as data (the registry's allowlist decides); tool-call JSON at most MAX_ARGS_BYTES before it is parsed, and a
 call whose JSON does not parse is handed to the registry as a string, which refuses it; text cut at
 MAX_MODEL_TEXT_CHARS; at most MODEL_STREAM_EVENTS_MAX events; usage numbers must be whole numbers in range;
+a reply whose usage is incomplete is marked (`usage_known`) and charged at its worst case;
 and a stream that ends without `message_stop` is a truncated reply (`ModelFailure("truncated")`), never a
 silently shortened tool call. Timeouts: MODEL_STREAM_IDLE_S between events (the loop also bounds the call).
 """
@@ -93,6 +94,7 @@ class ModelReply:
     events: int = 0
     dropped: int = 0  # events or blocks of unknown types that were ignored
     text_cut: bool = False
+    usage_known: bool = True  # False: the API did not report the whole usage, so the reserved worst case is charged
 
 
 class ModelFailure(Exception):
@@ -157,6 +159,7 @@ class _Accumulator:
         self.dropped = 0
         self.text_chars = 0
         self.text_cut = False
+        self.final_output = False  # the closing output count came (message_start's is only a first value)
 
     def usage_so_far(self) -> Usage:
         return Usage(**self.usage)
@@ -208,6 +211,8 @@ class _Accumulator:
                 reason = delta["stop_reason"]
                 self.stop_reason = reason if isinstance(reason, str) and reason in STOP_REASONS else "unknown"
             self._take_usage(ev.get("usage"))
+            usage = ev.get("usage")
+            self.final_output = self.final_output or (isinstance(usage, dict) and usage.get("output_tokens") is not None)
         elif kind == "message_stop":
             self.stopped = True
         else:
@@ -345,8 +350,10 @@ class _Accumulator:
                 if b.too_large:
                     raise self.fail("too_large")
                 kept.append({"type": "redacted_thinking", "data": b.data})
-        return ModelReply(tuple(kept), "".join(texts), tuple(calls), stop, self.usage_so_far(), self.events,
-                          self.dropped, self.text_cut)
+        u = self.usage_so_far()
+        known = self.final_output and u.input_tok + u.cache_read_tok + u.cache_write_tok > 0
+        return ModelReply(tuple(kept), "".join(texts), tuple(calls), stop, u, self.events, self.dropped, self.text_cut,
+                          known)
 
 
 async def _read_stream(events: AsyncIterator[dict[str, Any]], on_text: TextSink | None = None,

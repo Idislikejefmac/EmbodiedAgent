@@ -1,6 +1,7 @@
 """python -m brain [info|serve|probe|pair|body-check|chat|talk|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check|
-capture-check|face-check|face-sheet|people].
+capture-check|face-check|face-sheet|people|enrol].
 
+enrol: face enrolment at the console (docs/faces.md "Enrolment"): seed ID | live ID | list. Numbers only.
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
 (config.toml, .env, data/, and its own link token); keys come only from that .env (docs/profiles.md).
@@ -79,7 +80,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__, obs
 from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, is_loopback, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
-from .limits import (BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, FACE_CHECK_MAX_S, FACE_MATCH_COSINE_MIN, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
+from .limits import (BODY_CHECK_WAIT_DEFAULT_S, BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, FACE_CHECK_MAX_S, FACE_MATCH_COSINE_MIN, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
                      CAPTURE_MAX_EDGE_PX_MIN, DEFAULT_MAX_EDGE_PX, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
                      UTTERANCE_MAX_S, ECHO_TEST_MAX_BYTES, ECHO_TEST_MAX_COUNT, LOG_FILE_BACKUPS,
                      LOG_FILE_MAX_BYTES, PORT_MAX, PORT_MIN)
@@ -311,7 +312,7 @@ def watch(args: argparse.Namespace, config: Config) -> int:
         print(e)
         return 2
     flt = Filter(components=frozenset(args.component or ()), min_level=LEVELS[args.level],
-                 types=tuple(args.type or ()), session=args.session, turn=args.turn, since=since)
+                 types=tuple(args.type or ()), session=args.session, turn=args.turn, run=args.run, since=since)
     try:
         counts = watch_events(source, flt, detail=args.detail, follow=args.follow)
     except KeyboardInterrupt:
@@ -488,7 +489,7 @@ def talk(args: argparse.Namespace, config: Config) -> int:
         print("talk: the simulated body has no button, so nothing will be heard; use --body phone")
     try:
         body = create_body(kind, config, token=token)
-        seg = Segmenter(SileroVad(), Settings(mode=Mode.PUSH_TO_TALK), id_prefix="talk")
+        seg = Segmenter(SileroVad(), Settings(mode=Mode.PUSH_TO_TALK), id_prefix=f"{obs.LOG.run_id}-talk")
     except (ValueError, VadUnavailable) as e:
         print(f"talk: {e}")
         return EXIT_REFUSED
@@ -1074,13 +1075,13 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                                          default=100 * 1024, help=f"bytes per echo, 0 to {ECHO_TEST_MAX_BYTES}")
     bc = sub.add_parser("body-check", help="start a body, call every agent tool, try the boundary requests")
     bc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
-    bc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+    bc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=BODY_CHECK_WAIT_DEFAULT_S,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     mc = sub.add_parser("mic-check", help="listen to a body's microphone: chunks, loss, level; nothing is saved")
     mc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     mc.add_argument("--seconds", type=_float_in_range(0.5, MIC_CHECK_MAX_S, "--seconds"), default=5.0,
                     help=f"how long to listen, up to {MIC_CHECK_MAX_S} (300 is the card's acceptance run)")
-    mc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+    mc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=BODY_CHECK_WAIT_DEFAULT_S,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     mc.add_argument("--transcribe", action="store_true",
                     help=f"also print what the local speech model heard (at most {UTTERANCE_MAX_S} s, or each "
@@ -1099,7 +1100,7 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     tc.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     tc.add_argument("--tries", type=_int_in_range(0, TTS_CHECK_TRIES_MAX, "--tries"), default=10,
                     help=f"cancel tries, 0 to {TTS_CHECK_TRIES_MAX} (the card asks for 10)")
-    tc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+    tc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=BODY_CHECK_WAIT_DEFAULT_S,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     tc.add_argument("--listen", action="store_true",
                     help="also listen to the body's microphone (hands-free segmenter) and count the utterances it "
@@ -1113,7 +1114,7 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                     help=f"stills a second, 0.1 to {CAPTURE_CHECK_RATE_HZ_MAX:g} (the card: 1)")
     cc.add_argument("--max-edge", type=_int_in_range(CAPTURE_MAX_EDGE_PX_MIN, CAPTURE_MAX_EDGE_PX_MAX, "--max-edge"),
                     default=DEFAULT_MAX_EDGE_PX, help="longest edge asked for, in pixels (never enlarged)")
-    cc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+    cc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=BODY_CHECK_WAIT_DEFAULT_S,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     fc = sub.add_parser("face-check", help="a development test: faces in a body's stills matched against the digiKam "
                                            "seeds; nothing is saved, no model call")
@@ -1124,7 +1125,7 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                     help=f"stills a second, 0.1 to {CAPTURE_CHECK_RATE_HZ_MAX:g} (default one every 2 s)")
     fc.add_argument("--max-edge", type=_int_in_range(CAPTURE_MAX_EDGE_PX_MIN, CAPTURE_MAX_EDGE_PX_MAX, "--max-edge"),
                     default=DEFAULT_MAX_EDGE_PX, help="longest edge asked for, in pixels (never enlarged)")
-    fc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=30.0,
+    fc.add_argument("--wait", type=_float_in_range(0.0, BODY_CHECK_WAIT_MAX_S, "--wait"), default=BODY_CHECK_WAIT_DEFAULT_S,
                     help=f"seconds to wait for the body to connect, 0 to {BODY_CHECK_WAIT_MAX_S:g}")
     fc.add_argument("--threshold", type=_float_in_range(-1.0, 1.0, "--threshold"), default=FACE_MATCH_COSINE_MIN,
                     help=f"cosine (max rule) below which a face is unknown; default {FACE_MATCH_COSINE_MIN}")
@@ -1136,6 +1137,9 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     from .identity.console import add_parser as add_people_parser
 
     add_people_parser(sub)
+    from .identity.enrol import add_parser as add_enrol_parser
+
+    add_enrol_parser(sub)
     ch = sub.add_parser("chat", help="talk to the agent loop (SimBody and a scripted model unless told otherwise)")
     ch.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
     ch.add_argument("--as-app", action="store_true",
@@ -1164,7 +1168,8 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
     w.add_argument("--level", choices=tuple(LEVELS), default="DEBUG", help="minimum level")
     w.add_argument("--type", action="append", help="event type or glob such as 'tool.*' (repeatable)")
     w.add_argument("--session", help="only events of this session id")
-    w.add_argument("--turn", help="only events of this turn id")
+    w.add_argument("--turn", help="only events of this turn id (t-3, or the whole id)")
+    w.add_argument("--run", help="only events of this run of the brain (r-...)")
     w.add_argument("--since", help="only events since: 10s, 5m, 2h, 1d, or a time like 2026-11-13T10:00")
     w.add_argument("--detail", action="store_true", help="every field of every event")
     w.add_argument("-f", "--follow", action="store_true", help="keep showing new events as they arrive")
@@ -1278,6 +1283,9 @@ def _run_command(args: argparse.Namespace, config: Config, argv: list[str]) -> i
     probe_port = ({args.port} if args.cmd == "probe" and is_loopback(args.host) and PORT_MIN <= args.port <= PORT_MAX
                   else set())
     install_guard(EgressPolicy.from_config(config, local_ports=probe_port))
+    from .vision.approval import sweep_leftovers
+
+    sweep_leftovers(config.paths.data_dir)  # pictures a crashed run left; every command, whatever its stdin
     if args.cmd in ("watch", "health"):  # read-only viewers: no start/stop events of their own
         return watch(args, config) if args.cmd == "watch" else health(args, config)
     obs.emit("brain.start", f"{_run['command']} starting", command=_run["command"], version=__version__)
@@ -1313,6 +1321,10 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return face_check(args, config)
     if args.cmd == "face-sheet":
         return face_sheet(args, config)
+    if args.cmd == "enrol":
+        from .identity.enrol import command as enrol_command
+
+        return enrol_command(args, config, load_token)
     if args.cmd == "people":
         from .identity.console import people
 

@@ -22,6 +22,9 @@ Rules enforced here, in code (docs/privacy.md says them in plain words):
   when it asks the console first. A purge deletes every row of the person, vacuums (secure_delete is on), saves,
   and keeps only a keyed hash of the id in the deletion record.
 - Withdrawing consent for a kind deletes that kind's templates at once.
+- An older layout is upgraded in memory on open (schema.py UPGRADES), then saved, with one copy of the old file
+  beside it (`registry.vault.bak`, sealed under the same passphrase). That copy still holds everyone who was in it, so
+  a purge or a withdrawn consent deletes it first; if it cannot be deleted, nothing is purged and the console is told.
 
 Every limit is in brain/limits.py (section A.9).
 """
@@ -48,10 +51,11 @@ from ..limits import (CLOCK_JUMP_MAX_DAYS, CONSENT_FIELD_MAX_CHARS, DELETION_REC
                       PASSPHRASE_MIN_CHARS, PERSONS_MAX, QUARANTINE_DAYS, SCRYPT_LOG_N, TEMPLATE_DIM_MAX,
                       TEMPLATE_FIELD_MAX_CHARS, TEMPLATES_PER_PERSON_MAX, TOMBSTONES_MAX_BYTES)
 from ..vault import Sealer, VaultError
-from .schema import HOW_GIVEN, KINDS, QUESTION_STATES, SCHEMA_SQL, SCHEMA_VERSION
+from .schema import HOW_GIVEN, KINDS, QUESTION_STATES, SCHEMA_SQL, SCHEMA_VERSION, UPGRADES
 
 MAGIC = b"EAREG1"
 STORE_NAME = "registry.vault"
+BACKUP_NAME = STORE_NAME + ".bak"  # the file as it was before the last layout upgrade; at most one
 LOCK_NAME = "registry.lock"  # held (an OS lock on an open handle) for the life of an open registry
 TOMBSTONES_NAME = "deletions.keyed"  # keyed hashes of purged person_ids, outside the vault; a migration restore
 #   merges this file instead of replacing it (tools/migrate.py), so an older vault cannot bring a purged person back
@@ -97,6 +101,36 @@ class Consent:
     how_given: str
     recorded_by: str
     witness: str | None
+
+
+@dataclass(frozen=True)
+class NewTemplate:
+    """One template to be written. `quality`: 0 to 1, None if not measured. `held_out`: kept to test the matcher
+    with, never matched against."""
+
+    vector: Sequence[float]
+    model_name: str
+    model_version: str
+    conditions: str
+    source: str
+    captured: datetime | None = None
+    quality: float | None = None
+    held_out: bool = False
+
+
+@dataclass(frozen=True)
+class TemplateInfo:
+    """What is recorded about a stored template, without its numbers."""
+
+    template_id: int
+    kind: str
+    model_name: str
+    model_version: str
+    conditions: str
+    source: str
+    captured: str
+    quality: float | None
+    held_out: bool
 
 
 @dataclass(frozen=True)
@@ -249,6 +283,33 @@ def _append_tombstone(folder: Path, id_hash: str) -> None:
         os.fsync(f.fileno())
 
 
+def _upgrade(con: sqlite3.Connection) -> int | None:
+    """Bring the database in memory to SCHEMA_VERSION, all steps or none. Returns the version it had if it was older,
+    None if it was current. A newer or unreadable version is refused. The file on disk is not touched here."""
+    row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    text = row[0] if row is not None else "none"
+    found = int(text) if isinstance(text, str) and text.isascii() and text.isdigit() and len(text) < 6 else 0
+    if not 1 <= found <= SCHEMA_VERSION:
+        raise RegistryError(f"the registry has schema version {text!s:.20}; this build reads versions 1 to "
+                            f"{SCHEMA_VERSION} and never rewrites another")
+    if found == SCHEMA_VERSION:
+        return None
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        for step in UPGRADES[found - 1:]:
+            for statement in step:
+                con.execute(statement)
+        con.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
+        if con.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RegistryError("a row lost the person it belongs to")
+    except (sqlite3.Error, RegistryError) as e:
+        con.execute("ROLLBACK")
+        raise RegistryError(f"the registry could not be upgraded from version {found} to {SCHEMA_VERSION} ({e}); its "
+                            "file was not changed") from None
+    con.execute("COMMIT")
+    return found
+
+
 class Registry:
     """The open registry. Make one with `Registry.create` or `Registry.open`; every change is saved at once."""
 
@@ -258,6 +319,7 @@ class Registry:
         self._disk_hash = disk_hash  # SHA-256 of the file as this registry last read or wrote it
         self._broken: str | None = None  # set when a save failed: memory and disk may differ, so no more use
         self.purged_on_open: list[str] = []  # keyed hashes purged by the day-31 rule when this registry was opened
+        self.upgraded_from: int | None = None  # the layout version the file had, if this opening upgraded it
         self.clock_jump_skipped = False  # due purges waited because the date jumped and the console said no
 
     # ---- opening and saving ----------------------------------------------------------------------------------
@@ -293,9 +355,9 @@ class Registry:
     @classmethod
     def open(cls, folder: Path, passphrase: str, *, log_n: int = SCRYPT_LOG_N, now: Clock = _utcnow,
              confirm: Confirm | None = None) -> Registry:
-        """Open the registry, then apply the day-31 rule (DEC-003). A wrong passphrase, a damaged file or another
-        schema version refuses with RegistryError and leaves the file untouched. `confirm` answers the clock-jump
-        question at the console; without it, due purges wait when the date jumped."""
+        """Open the registry, then apply the day-31 rule (DEC-003). A wrong passphrase, a damaged file or a
+        newer layout refuses with RegistryError and leaves the file untouched; an older layout is upgraded and
+        saved. `confirm` answers the clock-jump question at the console; without it, due purges wait when the date jumped."""
         if not cls.exists(folder):
             raise RegistryError(f"no registry in {folder}")
         lock = _Lock(folder)
@@ -325,18 +387,25 @@ class Registry:
             cls._configure(con)
             if con.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise RegistryError("cannot open the registry: the database inside failed its integrity check")
-            row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            upgraded_from = _upgrade(con)
         except sqlite3.DatabaseError as e:
             raise RegistryError(f"cannot open the registry: the database inside is damaged ({e})") from None
-        if row is None or row[0] != str(SCHEMA_VERSION):
-            raise RegistryError(f"the registry has schema version {row[0] if row else 'none'}; this build reads only "
-                                f"{SCHEMA_VERSION} and never rewrites another")
-        reg = cls(folder, sealer, con, now, lock, hashlib.sha256(blob).hexdigest())
+        old_hash = hashlib.sha256(blob).hexdigest()
+        reg = cls(folder, sealer, con, now, lock, old_hash)
+        reg.upgraded_from = upgraded_from
+        if upgraded_from is not None:  # the copy is on disk before anything below may save the new layout
+            try:
+                _write_store(folder / BACKUP_NAME, blob)
+            except OSError as e:
+                raise RegistryError(f"could not keep a copy of the registry before upgrading it ({type(e).__name__}); "
+                                    "its file was not changed") from None
         reg._reapply_tombstones(tombstones)
         reg._expire_quarantine(confirm)
         last = con.execute("SELECT value FROM meta WHERE key = 'last_saved'").fetchone()
         if not reg.date_disputed and (last is None or last[0][:10] != now().date().isoformat()):
             reg.save()  # at most once a day: `last_saved` is what the clock-jump check compares with
+        elif upgraded_from is not None and reg._disk_hash == old_hash:
+            reg.save()  # after the clock-jump check, never before it: a save moves `last_saved`
         return reg
 
     @staticmethod
@@ -466,6 +535,9 @@ class Registry:
         if len(by) > CONSENT_FIELD_MAX_CHARS or (wit is not None and len(wit) > CONSENT_FIELD_MAX_CHARS):
             raise RegistryError(f"recorded by and witness are at most {CONSENT_FIELD_MAX_CHARS} characters")
         self._active(person_id)
+        held = self.template_counts(person_id)
+        if (held[0] and not face) or (held[1] and not voice):
+            self._drop_backup()
         with self._tx() as con:
             con.execute("INSERT INTO consent (person_id, face, voice, date, how_given, recorded_by, witness) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -504,17 +576,26 @@ class Registry:
     # ---- templates (the consent gate) ----------------------------------------------------------------------
 
     def add_face_template(self, person_id: str, vector: Sequence[float], *, model_name: str, model_version: str,
-                          conditions: str, source: str, captured: datetime | None = None) -> int:
-        return self._add_template("face", person_id, vector, model_name, model_version, conditions, source, captured)
+                          conditions: str, source: str, captured: datetime | None = None,
+                          quality: float | None = None, held_out: bool = False) -> int:
+        """`quality`: 0 to 1, None if not measured. `held_out`: kept to test the matcher with, never matched against."""
+        return self._add_template("face", person_id, [NewTemplate(vector, model_name, model_version, conditions,
+                                                                  source, captured, quality, held_out)])[0]
+
+    def add_face_templates(self, person_id: str, templates: Sequence[NewTemplate]) -> list[int]:
+        """Several at once, all or none: one transaction and one save."""
+        return self._add_template("face", person_id, templates)
 
     def add_voice_template(self, person_id: str, vector: Sequence[float], *, model_name: str, model_version: str,
-                           conditions: str, source: str, captured: datetime | None = None) -> int:
-        return self._add_template("voice", person_id, vector, model_name, model_version, conditions, source, captured)
+                           conditions: str, source: str, captured: datetime | None = None,
+                           quality: float | None = None, held_out: bool = False) -> int:
+        return self._add_template("voice", person_id, [NewTemplate(vector, model_name, model_version, conditions,
+                                                                   source, captured, quality, held_out)])[0]
 
-    def _add_template(self, kind: str, person_id: str, vector: Sequence[float], model_name: str, model_version: str,
-                      conditions: str, source: str, captured: datetime | None) -> int:
+    def _add_template(self, kind: str, person_id: str, templates: Sequence[NewTemplate]) -> list[int]:
         """The only write into a template table. Checks, in order: the person exists, is not staged for deletion,
-        is enrolled (not provisional), has current consent for this kind, and is under the per-person cap."""
+        is enrolled (not provisional), has current consent for this kind, and stays within the per-person cap. Every
+        template is checked before any is written."""
         if kind not in KINDS:
             raise RegistryError(f"unknown template kind {kind!r:.20}")
         person = self._active(person_id)
@@ -523,20 +604,46 @@ class Registry:
         consent = self.consent(person_id)
         if consent is None or not (consent.face if kind == "face" else consent.voice):
             raise ConsentRequired(f"no current {kind} consent for {person_id}; record it at the console first")
-        blob, dim = _pack(vector)
-        fields = [_text(v, w, TEMPLATE_FIELD_MAX_CHARS) for v, w in ((model_name, "model name"),
-                  (model_version, "model version"), (conditions, "capture conditions"), (source, "source"))]
+        rows = [self._row(person_id, t) for t in templates]
         table = f"{kind}_template"
         count = self._con.execute(f"SELECT COUNT(*) FROM {table} WHERE person_id = ?", (person_id,)).fetchone()[0]
-        if count >= TEMPLATES_PER_PERSON_MAX:
-            raise Refused(f"{person_id} has {TEMPLATES_PER_PERSON_MAX} {kind} templates already")
-        when = (captured or self._now()).isoformat()
+        if count + len(rows) > TEMPLATES_PER_PERSON_MAX:
+            raise Refused(f"{person_id} would have more than {TEMPLATES_PER_PERSON_MAX} {kind} templates "
+                          f"({count} held, {len(rows)} more)")
+        if not rows:
+            return []
+        ids: list[int] = []
         with self._tx() as con:
-            cur = con.execute(f"INSERT INTO {table} (person_id, vector, dim, model_name, model_version, conditions, "
-                              "source, captured) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (person_id, blob, dim, *fields, when))
-        if cur.lastrowid is None:
-            raise RegistryError("the template was not saved")
-        return cur.lastrowid
+            for row in rows:
+                cur = con.execute(f"INSERT INTO {table} (person_id, vector, dim, model_name, model_version, conditions, "
+                                  "source, captured, quality, held_out) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+                if cur.lastrowid is None:
+                    raise RegistryError("the template was not saved")
+                ids.append(cur.lastrowid)
+        return ids
+
+    def _row(self, person_id: str, t: NewTemplate) -> tuple[str, bytes, int, str, str, str, str, str, float | None, int]:
+        if not isinstance(t.held_out, bool):
+            raise RegistryError("held_out must be True or False")
+        quality = t.quality
+        if quality is not None and (isinstance(quality, bool) or not isinstance(quality, (int, float))
+                                    or not 0 <= quality <= 1):
+            raise RegistryError("quality must be a number from 0 to 1, or None")
+        blob, dim = _pack(t.vector)
+        name, version, conditions, source = (
+            _text(v, w, TEMPLATE_FIELD_MAX_CHARS) for v, w in ((t.model_name, "model name"),
+            (t.model_version, "model version"), (t.conditions, "capture conditions"), (t.source, "source")))
+        return (person_id, blob, dim, name, version, conditions, source, (t.captured or self._now()).isoformat(),
+                quality, int(t.held_out))
+
+    def template_info(self, person_id: str, kind: str = "face") -> list[TemplateInfo]:
+        """What is recorded about each stored template of a person (never the numbers), oldest first."""
+        if kind not in KINDS:
+            raise RegistryError(f"unknown template kind {kind!r:.20}")
+        self.get(person_id)
+        rows = self._con.execute(f"SELECT template_id, model_name, model_version, conditions, source, captured, quality, "
+                                 f"held_out FROM {kind}_template WHERE person_id = ? ORDER BY template_id", (person_id,))
+        return [TemplateInfo(r[0], kind, r[1], r[2], r[3], r[4], r[5], r[6], bool(r[7])) for r in rows]
 
     def template_counts(self, person_id: str) -> tuple[int, int]:
         return (self._con.execute("SELECT COUNT(*) FROM face_template WHERE person_id = ?", (person_id,)).fetchone()[0],
@@ -544,16 +651,30 @@ class Registry:
 
     def templates_for_matching(self, kind: str) -> list[tuple[str, tuple[float, ...]]]:
         """(person_id, vector) for every template a matcher may use: enrolled, not paused, not staged for deletion,
-        with current consent for this kind."""
+        with current consent for this kind, and not held out."""
+        return self._usable_templates(kind, held_out=False)
+
+    def templates_held_out(self, kind: str) -> list[tuple[str, tuple[float, ...]]]:
+        """The held-out test set, under the same rules: for measuring a matcher, never for matching."""
+        return self._usable_templates(kind, held_out=True)
+
+    def templates_for_screening(self, kind: str) -> list[tuple[str, tuple[float, ...]]]:
+        """Both sets, paused people included: only for refusing to enrol a face already held under another id. Never
+        for matching, and a caller must not say whose template it was (docs/privacy.md "Pausing and deleting")."""
+        return [t for held_out in (False, True)
+                for t in self._usable_templates(kind, held_out=held_out, include_paused=True)]
+
+    def _usable_templates(self, kind: str, *, held_out: bool,
+                          include_paused: bool = False) -> list[tuple[str, tuple[float, ...]]]:
         if kind not in KINDS:
             raise RegistryError(f"unknown template kind {kind!r:.20}")
         out: list[tuple[str, tuple[float, ...]]] = []
         for p in self.list_people(include_quarantined=False):
             consent = self.consent(p.person_id)
-            if p.paused or p.status != "enrolled" or consent is None or not getattr(consent, kind):
+            if (p.paused and not include_paused) or p.status != "enrolled" or consent is None or not getattr(consent, kind):
                 continue
-            rows = self._con.execute(f"SELECT vector, dim FROM {kind}_template WHERE person_id = ? "
-                                     "ORDER BY template_id", (p.person_id,))
+            rows = self._con.execute(f"SELECT vector, dim FROM {kind}_template WHERE person_id = ? AND held_out = ? "
+                                     "ORDER BY template_id", (p.person_id, int(held_out)))
             out.extend((p.person_id, _unpack(blob, dim)) for blob, dim in rows)
         return out
 
@@ -616,6 +737,7 @@ class Registry:
 
     def _purge(self, person_id: str, reason: str) -> DeletionRecord:
         self._usable()
+        self._drop_backup()
         faces, voices = self.template_counts(person_id)
         id_hash = self._sealer.keyed_hash(person_id)
         if id_hash not in _read_tombstones(self.folder):
@@ -628,6 +750,16 @@ class Registry:
             con.execute("DELETE FROM person WHERE person_id = ?", (person_id,))  # cascades to every other table
             self._record_deletion(con, person_id, faces, voices, reason, Channel.CONSOLE)
         return self.deletion_records()[-1]
+
+    def _drop_backup(self) -> None:
+        """Delete the pre-upgrade copy (and a half-written one) before anything of a person is deleted for good: it
+        would still hold them."""
+        for name in (BACKUP_NAME, BACKUP_NAME + ".tmp"):
+            try:
+                (self.folder / name).unlink(missing_ok=True)
+            except OSError as e:
+                raise RegistryError(f"could not delete the old copy {name} ({type(e).__name__}), which still holds "
+                                    "this person; nothing was deleted") from None
 
     def _record_deletion(self, con: sqlite3.Connection, person_id: str, faces: int, voices: int, reason: str,
                          channel: Channel) -> None:

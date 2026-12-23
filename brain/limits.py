@@ -113,6 +113,7 @@ ABANDONED_TASKS_PER_TOOL_MAX = 4  # handlers that ignore cancellation, per tool,
 # ---- A.3 config, CLI, logs and migration (P0-04) --------------------------------------------------------------
 PORT_MIN = 1  # TCP port range for --port and [network] port (H-18, H-05). Well-known ports are not refused: the
 PORT_MAX = 65535  # loopback bind needs no privilege on the machines in use and the spec names no floor.
+BODY_CHECK_WAIT_DEFAULT_S = 30.0  # `--wait` of the body commands when it is not given.
 BODY_CHECK_WAIT_MAX_S = 3600.0  # `body-check --wait`: an hour is longer than any real wait (X01-F02). Provisional.
 CONFIG_MAX_BYTES = 65_536  # config.toml, checked before it is parsed (H-05). Provisional.
 ENV_FILE_MAX_BYTES = 16_384  # .env, checked before it is parsed (H-05). Provisional.
@@ -161,6 +162,10 @@ OBS_HEALTH_STALE_S = 5.0  # a health snapshot older than this is shown as STALE 
 OBS_HEALTH_FILE_MAX_BYTES = 256 * 1024  # `health` and `watch --health` refuse a larger health.json.
 OBS_VIEW_LINE_MAX_BYTES = 16 * 1024  # the viewer skips (and counts) an event line longer than this.
 OBS_VIEW_POLL_S = 0.25  # `watch --follow` looks for new lines this often.
+LATENCY_ID_MAX_CHARS = 40  # a run or turn id as the latency report prints it (from files, so untrusted).
+LATENCY_MODEL_MAX_CHARS = 60  # ... a model name;
+LATENCY_OUTCOME_MAX_CHARS = 20  # ... and a turn's outcome.
+LATENCY_REPORT_TURNS_MAX = 1_000  # spoken turns tools/latency_report.py reports at most (the newest; P2-06).
 OBS_DISK_LOW_BYTES = 1024**3  # free space under data/ below this: the disk source is degraded.
 OBS_DISK_MIN_BYTES = 100 * 1024**2  # below this: down.
 SUPERVISOR_RESTARTS_MAX = 5  # failures of one supervised component within the window before it is stopped.
@@ -190,6 +195,20 @@ MODEL_STREAM_EVENTS_MAX = 20_000  # streamed events in one reply (a flood is cut
 MODEL_BLOCK_MAX_BYTES = 256 * 1024  # one thinking or text block kept for the next request (opaque, size-checked).
 TOOL_RESULT_MAX_BYTES = 32_768  # one tool result as JSON going back to the model (Appendix A.4).
 MAX_IMAGES_IN_CONTEXT = 2  # images kept in the model's context; older ones become a short note (plan rule).
+CONSOLE_ASK_TIMEOUT_S = 60.0  # a question at the console waits this long for a typed answer; none is a no. Provisional.
+PICTURE_APPROVAL_TIMEOUT_S = 60.0  # a picture waits this long for its yes at the console; none is a no (P1-02). Provisional.
+PICTURE_APPROVAL_GRACE_S = 10.0  # the agent loop's own limit on an approval: this much past that (writing and opening it).
+PICTURE_KEEP_S = 600.0  # a picture is kept at most this long, in memory or as a file (Jeff, 13 Dec 2026: 10 minutes or session end).
+PICTURE_DELETE_RETRY_S = 5.0  # a temporary picture that could not be deleted (a viewer holds it) is tried again this often.
+PICTURE_AGE_NOTE_S = 2.0  # a picture older than this when it reaches the model comes with its age (P1-02 "Fallback").
+FRAMES_KEPT = 10  # stills the frame broker holds in memory (P1-02 step 2).
+FRAME_FRESH_S = 0.5  # a still younger than this is used again instead of taking another (P1-02 step 3).
+FRAME_MAX_EDGE_PX = 1_568  # the longest edge the frame broker asks a body for: the capture_image tool's own maximum.
+MODEL_COPY_JPEG_QUALITY = 80  # JPEG quality of the shrunk copy offered to the model (the body's own is 80 too).
+MAX_TURN_IMAGES = 4  # pictures one turn may add to the context (its own and its tools'); later ones are left out with a note.
+CONTEXT_LINES_MAX = 6  # code-written context lines on one turn (who is in view, where it is); more are dropped, logged.
+CONTEXT_LINE_MAX_CHARS = 200  # ... and the length of each. Both Provisional (P3-04 and P4-07 write the first ones).
+CONSOLE_LATE_ANSWER_S = 5.0  # after an unanswered console question, typed lines are ignored this long (a late answer). Provisional.
 CONSOLE_MAX_CHARS = 2_000  # one typed console line or body text turn; longer input is cut (doc 10 B20).
 HISTORY_TURNS_MAX = 20  # finished turns kept in the model's context (oldest dropped first).
 POKE_MIN_INTERVAL_S = 3.0  # at most one Poke turn this often; the rest are dropped and counted (doc 10 PokeGate).
@@ -197,11 +216,18 @@ SYSTEM_PROMPT_MAX_BYTES = 16 * 1024  # the system prompt file; larger, empty or 
 HOUSEHOLD_FILE_MAX_BYTES = 4 * 1024  # <data dir>/household.txt, the owner's notes about the home; larger refuses to start.
 PRICE_TABLE_MAX_BYTES = 16 * 1024  # brain/agent/prices.json, checked before it is parsed.
 PRICE_TABLE_MAX_AGE_DAYS = 60  # a price table verified longer ago than this is used with a warning (Jeff, P0-07).
+MODEL_INPUT_TOKENS_MAX = 100_000  # a request estimated at this many input tokens or more is never sent (P1-04): above it
+#                                 Haiku bills the whole request at 5 times the rate (pricing page, 23 Dec 2026).
+CHARS_PER_TOKEN_LOW = 2  # cautious UTF-8 bytes per input token: the vendor gives about 2.5 characters (Haiku 5.5 page, 23 Dec 2026).
+IMAGE_TOKENS_WORST = 4_784  # the most one picture can cost in input tokens (vision page, high-resolution tier, 23 Dec 2026).
+MODEL_OVERHEAD_TOKENS = 500  # hidden input tokens the API adds for tool use (286 to 406 on Haiku 5.5, 23 Dec 2026), rounded up.
 BUDGET_WARN_FRACTION = 0.8  # a spend cap this full gives one warning (event and a spoken line).
 CAPTURE_RECORD_MAX_BYTES = 2 * 1024 * 1024  # one prompt-capture record; a larger one is cut and marked.
 CAPTURE_FILE_MAX_BYTES = 10 * 1024 * 1024  # one prompt-capture file before the next is started.
 MODELS_LISTED_MAX = 500  # model ids read from the API's model list at the live start check.
 STATE_PENDING_MAX = 64  # pending request ids kept in data/state.json.
+STATE_READ_TRIES = 5  # reads of data/state.json tried when it exists but cannot be read (another program holds it).
+STATE_READ_RETRY_S = 0.1  # wait between those tries.
 STATE_QUARANTINE_KEPT = 5  # quarantined (corrupt) state files kept for inspection.
 CRASH_FILES_KEPT = 20  # crash reports kept in data/crash.
 # ---- A.5 profiles: one setup per person (docs/profiles.md). Provisional. ---------------------------------------
@@ -397,3 +423,27 @@ IDENTITY_STORE_MAX_BYTES = 256 * 1024**2  # the encrypted registry file; a large
 DELETION_RECORDS_MAX = 10_000  # rows kept in the registry's own deletion record. Provisional.
 TOMBSTONES_MAX_BYTES = 4 * 1024**2  # the separate file of purged ids' keyed hashes (65 bytes a line); a larger one is
 #   refused before it is read. Provisional.
+
+# ---- face enrolment (P3-03; brain/identity/enrol.py; docs/faces.md "Enrolment"). Provisional: set from the 13 Dec seed
+# check (cosine to own mean, median about 0.76, p10 about 0.48; the two people against each other, max 0.381). --------
+ENROL_SEED_KEEP_MIN = 15  # a seed import keeps at least this many matching templates a person, or writes nothing.
+ENROL_SEED_KEEP_MAX = 30  # ... and at most this many, chosen for spread.
+ENROL_OUTLIER_COSINE_MIN = 0.40  # a seed vector further than this from the person's own median is dropped as an outlier.
+ENROL_CROSS_MARGIN = 0.10  # a seed vector whose cosine to another person's median is within this of (or above) its cosine to
+#   the person's own median is dropped as possibly the other person (at FACE_MATCH_COSINE_MIN or more it always is).
+ENROL_DUPLICATE_COSINE = 0.9999  # a seed vector this close to an earlier one is a copy and is counted once.
+ENROL_HELD_OUT_SHARE = 0.2  # share of the usable seed vectors kept back as the test set ...
+ENROL_HELD_OUT_MAX = 60  # ... at most this many (never leaving fewer than ENROL_SEED_KEEP_MIN to match with).
+ENROL_SPREAD_ROUNDS = 20  # most refinement rounds when clustering to choose the spread.
+ENROL_LIVE_STILLS_MIN = 5  # `enrol live --stills`: poses asked for (the card: 5 to 8).
+ENROL_LIVE_STILLS_MAX = 8
+ENROL_LIVE_STILLS_DEFAULT = 6
+ENROL_LIVE_KEEP_MIN = 3  # fewer usable stills than this and nothing is saved (the card: at least 3 live templates).
+ENROL_LIVE_TRIES_PER_POSE = 3  # stills tried for one prompt before moving on.
+ENROL_PROMPT_SETTLE_S = 3.5  # wait after a prompt is sent, for it to be said and the person to move.
+ENROL_RETRY_S = 1.5  # wait before trying a pose again.
+ENROL_MAX_EDGE_PX = 640  # longest edge asked of a still.
+ENROL_NOTE_MAX_CHARS = 40  # `enrol live --light`: the lighting note stored with each template.
+ENROL_SEED_MODEL_PART_MAX_CHARS = 30  # each part (version, model, training) of the seed's own model note.
+ENROL_REASON_MAX_CHARS = 80  # why a still was not used, as printed.
+ENROL_STALE_DAYS = 365  # the listing flags a person's template older than this for refresh (card step 8).

@@ -25,12 +25,22 @@
 <body>
 
 <h1>Questions for Jeff</h1>
-<p class="meta">EmbodiedAgent. Last updated 23 Dec 2026, about 10:10. Only questions that are waiting for you now are listed.
+<p class="meta">EmbodiedAgent. Last updated 23 Dec 2026, about 16:20. Only questions that are waiting for you now are listed.
 To answer, type the line shown (or your own words) in the Claude Code window.</p>
 
-<h2>Waiting for you (9)</h2>
+<h2>Waiting for you (14)</h2>
 
-<ol>
+<ol><li><p><b>Is a 10-minute phone session long enough?</b> A session now ends 10 minutes after you press Connect (the
+plan's heat and battery guard), and you press Connect again. This includes "talk".<br>
+Type: <code>session: 10 minutes</code>, or say how long, such as <code>session: 30 minutes</code>.</p></li>
+<li><p><b>May other people's face numbers from your photo library be used only as "this is not you or Syd" test
+examples?</b> Testing the "unknown person" answer needs faces of other people.<br>
+Recommended: no, until there is a clear need. Type: <code>other faces: no</code>. Alternative:
+<code>other faces: test only</code>.</p></li>
+<li><p><b>How should sessions be recorded for replay?</b> The audit advises recording what passes between the brain
+and any body, not the raw phone messages; it is easier to test and replays more faithfully.<br>
+Recommended: yes. Type: <code>recording: at the body</code>. Alternative: <code>recording: as the plan says</code>.</p></li>
+
 <li><p><b>Should Claude be told its body is a phone?</b> It is now told what it can and cannot do, but not what the
 body is, because a plan rule says it cannot tell.<br>
 Recommended: leave it, so the same instructions work for another body. Type: <code>body: leave it</code>. Alternative:
@@ -70,6 +80,10 @@ default. Its models are licensed for non-commercial research only, and it is a l
 already named you and Syd correctly in 10.7 ms per picture.<br>
 Recommended: skip it unless OpenCV's accuracy falls short at G5. Type: <code>insightface: skip</code>.
 Alternative: <code>insightface: install</code>.</p></li>
+<li><p><b>While someone has recognition paused, may their face numbers still be used to stop them being saved as someone else?</b> Built so that enrolling a face compares it with everyone, paused people included, and refuses without saying whose it resembles. Matching never uses a paused person. <code>privacy.md</code> now says so.<br>
+Recommended: yes, keep the check. Type: <code>paused check: yes</code>. Alternative: <code>paused check: no</code>.</p></li>
+<li><p><b>When you approve a picture, how long should that yes last?</b> As built, the picture stays in the conversation and is sent again with your later questions for up to 10 minutes, or until two newer pictures replace it, so you can ask follow-up questions about it.<br>
+Recommended: keep it. Type: <code>picture yes: 10 minutes</code>. Alternative (stricter): <code>picture yes: that question only</code>.</p></li>
 </ol>
 
 <h2>Already answered</h2>

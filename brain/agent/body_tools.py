@@ -26,6 +26,7 @@ from ..body.types import Capability, Pose
 from ..limits import DEFAULT_MAX_EDGE_PX as DEFAULT_MAX_EDGE_PX  # the catalogue's default for capture_image.max_edge
 from ..limits import POSE_WAIT_S as POSE_WAIT_S  # re-exported (H-11)
 from ..transport.protocol import now_us
+from ..vision.frames import FrameBroker, model_copy
 from .tools import Caller, ToolOutput, ToolRegistry
 
 log = logging.getLogger("brain.agent.body_tools")
@@ -43,7 +44,11 @@ def _pose_fields(pose: Pose) -> dict[str, Any]:
             "heading_deg": None if heading is None else round(heading, 1) + 0.0}
 
 
-def register_body_tools(registry: ToolRegistry, body: Body) -> None:
+def register_body_tools(registry: ToolRegistry, body: Body, *, run_id: str = "", frames: FrameBroker | None = None) -> None:
+    """`run_id` (obs.LOG.run_id) prefixes the utterance ids, so that one that is stored never repeats. `frames` is the
+    run's one owner of the camera (default: one made here)."""
+    camera = frames if frames is not None else FrameBroker(body)
+    prefix = f"{run_id}-" if run_id else ""
     utterance_numbers = itertools.count(1)
 
     async def get_body_status(args: dict[str, Any], caller: Caller) -> dict[str, Any]:
@@ -61,7 +66,8 @@ def register_body_tools(registry: ToolRegistry, body: Body) -> None:
         return {**_pose_fields(pose), "age_ms": _age_ms(pose.t_us)}
 
     async def capture_image(args: dict[str, Any], caller: Caller) -> ToolOutput:
-        image = await body.capture_image(max_edge_px=args.get("max_edge", DEFAULT_MAX_EDGE_PX))
+        # The attachment is a shrunk copy, not the still: exactly what is shown for approval and, if approved, sent.
+        image = await asyncio.to_thread(model_copy, await camera.still(), args.get("max_edge", DEFAULT_MAX_EDGE_PX))
         log.info("capture_image %s %dx%d (reason given: %d chars)", image.image_id, image.width_px, image.height_px,
                  len(args["reason"]))
         return ToolOutput({"image_id": image.image_id, "encoding": image.encoding, "width_px": image.width_px,
@@ -71,7 +77,7 @@ def register_body_tools(registry: ToolRegistry, body: Body) -> None:
 
     async def speak(args: dict[str, Any], caller: Caller) -> dict[str, Any]:
         body.require(Capability.SPEAK_TEXT)
-        utterance_id = f"u-{next(utterance_numbers)}"
+        utterance_id = f"{prefix}u-{next(utterance_numbers)}"
         await body.speak_text(args["text"], utterance_id=utterance_id, interrupt=args.get("interrupt", False))
         return {"utterance_id": utterance_id, "started": True}
 

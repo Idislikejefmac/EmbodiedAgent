@@ -52,6 +52,9 @@ card = "P0-06"
 path = "tests/test_body_types.py"
 card = "P0-06"
 [[file]]
+path = "tests/test_picture_approval.py"
+card = "P1-02"
+[[file]]
 path = "tests/test_tools.py"
 card = "P0-06"
 [[file]]
@@ -488,6 +491,9 @@ path = "tests/test_lint.py"
 card = "X-01"
 [[file]]
 path = "tests/test_link_body_audio.py"
+card = "P2-02"
+[[file]]
+path = "tests/test_combined_streams.py"
 card = "P2-02"
 [[file]]
 path = "tests/test_mic_check.py"

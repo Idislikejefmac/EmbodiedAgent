@@ -24,7 +24,7 @@ from pathlib import Path
 
 from ..agent.tools import Channel
 from ..limits import PASSPHRASE_MIN_CHARS, QUARANTINE_DAYS, SCRYPT_LOG_N
-from .registry import Registry, RegistryError, normalise_passphrase
+from .registry import BACKUP_NAME, Registry, RegistryError, normalise_passphrase
 
 EXIT_OK = 0
 EXIT_REFUSED = 2
@@ -105,6 +105,11 @@ def people(args: argparse.Namespace, folder: Path, *, ask_secret: Ask = getpass.
             reg = Registry.create(folder, passphrase, log_n=log_n)
             print(f"people: made a new, empty registry in {folder}")
         with reg:
+            if reg.upgraded_from is not None:
+                print(f"people: the registry's layout was upgraded from version {reg.upgraded_from}")
+                if (folder / BACKUP_NAME).exists():
+                    print(f"people: the file as it was is kept as {BACKUP_NAME}; it is deleted when someone is purged or "
+                          "withdraws consent")
             if reg.purged_on_open:
                 print(f"people: purged {len(reg.purged_on_open)} staged delete(s) older than {QUARANTINE_DAYS} days")
             if reg.clock_jump_skipped:

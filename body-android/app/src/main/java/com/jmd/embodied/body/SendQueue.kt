@@ -90,3 +90,39 @@ class SendQueue(
         val CRITICAL = setOf("hello", "auth", "heartbeat", "ack", "error", "event")
     }
 }
+
+/**
+ * How much of what the socket still holds is microphone audio. OkHttp's queueSize() only gives a total, sent in
+ * order; counting all of it as audio made one still on its way (often more than 2 s of audio in bytes) look like
+ * an audio backlog, and live chunks were dropped. One per connection; touched only on the link thread.
+ */
+class SocketLedger {
+    private class Frame(val bytes: Long, val audio: Boolean)
+
+    private val frames = ArrayDeque<Frame>()
+    private var total = 0L
+    private var audioTotal = 0L
+
+    /** A frame was handed to the socket when it held [queuedNow] bytes, this frame included. */
+    fun wrote(bytes: Long, audio: Boolean, queuedNow: Long) {
+        frames.addLast(Frame(bytes, audio))
+        total += bytes
+        if (audio) audioTotal += bytes
+        settle(queuedNow)
+    }
+
+    /** Bytes of audio not yet sent, given the socket's own count [queuedNow]. */
+    fun audioBytes(queuedNow: Long): Long {
+        settle(queuedNow)
+        return audioTotal
+    }
+
+    /** Forget the frames that have left: the oldest ones the socket's count no longer covers. */
+    private fun settle(queuedNow: Long) {
+        while (frames.isNotEmpty() && total - frames.first().bytes >= maxOf(0L, queuedNow)) {
+            val gone = frames.removeFirst()
+            total -= gone.bytes
+            if (gone.audio) audioTotal -= gone.bytes
+        }
+    }
+}

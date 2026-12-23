@@ -266,7 +266,7 @@ Added 13 Nov 2026 at Jeff's direction. Two channels exist:
 | Conversation and read-only queries | speak, listen, capture\_image, get\_pose, get\_body\_status, who\_is\_present, where\_am\_i, route\_to, describe\_place, list\_waypoints, recall | get\_body\_status (battery, temperature, link quality) is read-only and acceptable |
 | Teaching: adds information, changes no system | "This is my Mom"; "Do you see her?"; "Use these images to recognise her"; "Listen to her and link her voice and face"; save\_waypoint (label a place); remember | Enrollment needs consent (P3-01), a confirmed Jeff to start it, and a spoken read-back with a yes. A voice and face are linked only when exactly one person is in view and speaking |
 | Safety and motion | stop (always allowed), quiet or mute, navigate\_to | navigate\_to stays under the R-02 safety rules on a robot |
-| Staged delete | Console only (Jeff, DEC-004, 13 Dec 2026: "deleting still needs the console"). Was: delete\_person\_data from the app channel moves that person's data to a quarantine area (a recycle bin), restorable for 30 days | Only registry data for a named person\_id; never a path. Staged delete, restore and permanent purge are console only. Pausing one's own recognition stays open to anyone (DEC-004) |
+| Staged delete | Console only (Jeff, DEC-004, 13 Dec 2026: "deleting still needs the console"). Was: delete\_person\_data from the app channel moves that person's data to a quarantine area (a recycle bin), restorable for 30 days | Only registry data for a named person\_id; never a path. Staged delete, restore and permanent purge are console only. Pausing one's own recognition (pause\_recognition, reserved 23 Dec 2026) stays open to anyone (DEC-004) |
 
 **Never from the app channel, whoever is speaking and however confident the identity:** deleting, moving or renaming files; any shell or system command; system-level queries (operating system, files, network, processes, config, keys); changing thresholds, budgets, allowlists or the egress list; installing anything; renaming or deleting waypoints (the app may add a label, the console edits and removes); permanent deletion of anything. Someone shouting "delete the C drive" must reach no code path that could do it.
 
@@ -676,6 +676,8 @@ Canonical references to read at build time: the OWASP GenAI Security Project (LL
 **Risks.** Stale frame described as current. **Fallback.** Always include frame age in the tool result and let the prompt tell Claude to mention it if over 2 s.
 
 **Before any picture is approved.** Fix L4 of `docs/audits/2026-12-23-talk-review.md`: replacing an older picture in the middle of a turn invalidates that turn's thinking blocks (possible HTTP 400); apply the two-picture rule only when a turn is committed.
+
+**Changed (23 Dec 2026, laptop half built).** Steps 2 to 5 and 8, with Jeff's rules on top: stills stay in memory (step 1's saved frame is dropped), each picture is approved at the console before it reaches Claude, L4 is fixed. Design: `docs/agent_loop.md` "Pictures". Not built: step 6 (change detector) and step 7 (token figure; the 28-pixel formula is unchecked, the spend guard counts the worst case). Owed: the first approved picture on a paid call, and the acceptance run, both with Jeff at the laptop.
 
 ### P1-03 Session logging and replay
 

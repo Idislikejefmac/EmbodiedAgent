@@ -51,7 +51,7 @@ def test_an_event_has_every_schema_field_and_is_one_json_line():
     with correlate(session="s-1", turn="t-2"):
         e = log.emit("tool.result", "get_pose ok", tool="get_pose", status="ok", ms=1.25)
     assert e is not None
-    assert set(e) == {"v", "seq", "ts", "mono", "level", "comp", "type", "session", "turn", "msg", "f"}
+    assert set(e) == {"v", "seq", "ts", "mono", "level", "comp", "type", "run", "session", "turn", "msg", "f"}
     assert e["v"] == SCHEMA_VERSION and e["seq"] == 1 and e["level"] == "INFO" and e["comp"] == "agent"
     assert e["session"] == "s-1" and e["turn"] == "t-2" and e["ts"].endswith("Z")
     assert e["f"] == {"tool": "get_pose", "status": "ok", "ms": 1.25}

@@ -159,6 +159,7 @@ class LiveDecoder:
         self._queue: asyncio.Queue[tuple[str, list[AudioChunk], float] | None] = asyncio.Queue()
         self._worker: asyncio.Task[None] | None = None
         self.decoded = 0
+        self.heard_s = 0.0  # seconds of audio decoded (the session summary's speech meter)
         self.ok = True
 
     def submit(self, uid: str, chunks: list[AudioChunk]) -> None:
@@ -210,6 +211,7 @@ class LiveDecoder:
                 self.ok = False
                 continue
             self.decoded += 1
+            self.heard_s += r.duration_s
             self._out(f"{uid}: {r.duration_s:.1f} s decoded in {r.decode_ms:.0f} ms"
                       + (f" (empty: {r.empty_reason})" if r.empty_reason else ""))
             self._out(f"{uid}: heard: {r.text}" if r.text else f"{uid}: heard: (no words)")

@@ -18,12 +18,29 @@ Rules the schema enforces itself (the registry code enforces the rest, and tests
 - `deletion_record` remembers each purge by a keyed hash of the person_id, never the id or a name, so a purged
   id is never reused and the record holds nothing of the person.
 
-Bump SCHEMA_VERSION with any change; a registry of another version is refused, never rewritten.
+- `quality` on a template is a score from 0 to 1 (NULL: not measured); `held_out` marks one kept only to test the
+  matcher with (photographs may not be kept, so the test set is numbers too). Matching never uses a held-out one.
+
+**Changing the layout** (so that people never have to enrol or give consent again): edit SCHEMA_SQL, raise
+SCHEMA_VERSION by one, and append to UPGRADES the statements that turn the previous version into the new one. Never
+edit an entry that has been released. `Registry.open` applies the missing steps in memory and keeps one copy of the
+old file (`registry.vault.bak`); a registry NEWER than this build is refused and left alone. Add new columns at the end
+of their table, as ALTER TABLE does; a test compares an upgraded registry with a new one.
 """
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# UPGRADES[n - 1] turns version n into version n + 1.
+UPGRADES: tuple[tuple[str, ...], ...] = (
+    (  # 1 to 2, 23 Dec 2026: what card P3-03's enrolment records about a template
+        "ALTER TABLE face_template ADD COLUMN quality REAL CHECK (quality IS NULL OR quality BETWEEN 0 AND 1)",
+        "ALTER TABLE face_template ADD COLUMN held_out INTEGER NOT NULL DEFAULT 0 CHECK (held_out IN (0, 1))",
+        "ALTER TABLE voice_template ADD COLUMN quality REAL CHECK (quality IS NULL OR quality BETWEEN 0 AND 1)",
+        "ALTER TABLE voice_template ADD COLUMN held_out INTEGER NOT NULL DEFAULT 0 CHECK (held_out IN (0, 1))",
+    ),
+)
 
 STATUSES = ("enrolled", "provisional")
 HOW_GIVEN = ("said_yes_in_person", "wrote_yes_in_person")  # DEC-001: the person present, their own yes
@@ -76,7 +93,9 @@ CREATE TABLE face_template (
     model_version TEXT NOT NULL,
     conditions    TEXT NOT NULL,             -- capture conditions, e.g. "front camera, indoor, 1 m"
     source        TEXT NOT NULL,             -- e.g. "live", "digikam_seed"
-    captured      TEXT NOT NULL
+    captured      TEXT NOT NULL,
+    quality       REAL CHECK (quality IS NULL OR quality BETWEEN 0 AND 1),
+    held_out      INTEGER NOT NULL DEFAULT 0 CHECK (held_out IN (0, 1))
 );
 
 CREATE TABLE voice_template (
@@ -88,7 +107,9 @@ CREATE TABLE voice_template (
     model_version TEXT NOT NULL,
     conditions    TEXT NOT NULL,
     source        TEXT NOT NULL,
-    captured      TEXT NOT NULL
+    captured      TEXT NOT NULL,
+    quality       REAL CHECK (quality IS NULL OR quality BETWEEN 0 AND 1),
+    held_out      INTEGER NOT NULL DEFAULT 0 CHECK (held_out IN (0, 1))
 );
 
 CREATE TABLE deletion_record (

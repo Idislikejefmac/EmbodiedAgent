@@ -63,8 +63,8 @@ markers = [
 # Run with:  python -m mypy   (checks the packages below in strict mode; tests/test_typing.py runs it too)
 python_version = "3.13"
 strict = true
-files = ["brain/body", "brain/agent", "brain/obs", "brain/voice", "brain/vision", "brain/config.py", "brain/profiles.py", "brain/egress.py", "brain/limits.py", "brain/logsafe.py", "brain/chat.py",
-         "brain/transport", "brain/__main__.py", "tools/chaos", "tools/migrate.py", "tools/lint.py", "tools/fetch_stt_model.py", "tools/fetch_vad_model.py", "tools/digikam_extract.py", "tests/fakes/stt.py"]
+files = ["brain/body", "brain/agent", "brain/obs", "brain/voice", "brain/vision", "brain/companion.py", "brain/config.py", "brain/profiles.py", "brain/egress.py", "brain/limits.py", "brain/logsafe.py", "brain/chat.py",
+         "brain/transport", "brain/__main__.py", "tools/chaos", "tools/migrate.py", "tools/lint.py", "tools/fetch_stt_model.py", "tools/fetch_vad_model.py", "tools/digikam_extract.py", "tools/latency_report.py", "tests/fakes/stt.py"]
 explicit_package_bases = true  # tools/ has no __init__.py
 follow_imports = "silent"  # tools/trace.py is imported but not yet checked (H-13 list below)
 

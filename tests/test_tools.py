@@ -23,10 +23,11 @@ from brain.body import (BodyBusy, BodyError, BodyUnavailable, Capability, Confid
 from brain.body.phone import PhoneBody
 from brain.body.sim import SimBody
 from brain.transport.client import TestBodyClient
+from brain.vision.frames import FrameBroker
 
 EIGHT = {"get_pose", "capture_image", "speak", "listen", "who_is_present", "navigate_to", "stop", "get_body_status"}
 RESERVED = {"where_am_i", "route_to", "describe_place", "list_waypoints", "recall", "save_waypoint", "remember",
-            "set_quiet", "start_enrollment", "delete_person_data"}
+            "set_quiet", "pause_recognition", "start_enrollment", "delete_person_data"}
 RAW = json.loads(CATALOGUE_PATH.read_text(encoding="utf-8"))
 TOKEN = bytes(range(32))
 
@@ -53,7 +54,7 @@ def test_each_tool_schema_is_valid_json_schema_closed_and_flagged(entry):
         assert entry[key]["type"] == "object" and entry[key]["additionalProperties"] is False
     assert isinstance(entry["sensitive"], bool)
     assert set(entry["channels"]) <= {"app", "console"} and "console" in entry["channels"]
-    assert entry["class"] in ("query", "teaching", "motion", "staged_delete")
+    assert entry["class"] in ("query", "teaching", "motion", "quiet", "staged_delete")
     assert re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", entry["name"])
     assert len(entry["description"]) >= 40
 
@@ -399,6 +400,14 @@ def test_reserved_tools_exist_by_name_but_are_not_built():
 def test_set_quiet_is_reserved_for_the_app_channel_and_is_not_sensitive():
     spec = load_catalogue().reserved["set_quiet"]  # Jeff: its own persistent tool, built at P5-02; stop stays one-shot
     assert spec.channels == {Channel.APP, Channel.CONSOLE} and not spec.sensitive and spec.card == "P5-02"
+    assert spec.tool_class == "quiet"  # H-17, DEC-040: no rule for motion may ever match it
+
+
+def test_pause_recognition_is_reserved_for_anyone_and_is_not_sensitive():
+    spec = load_catalogue().reserved["pause_recognition"]  # DEC-004: anyone may pause their own recognition, without proof
+    assert spec.channels == {Channel.APP, Channel.CONSOLE} and not spec.sensitive and spec.reserved
+    r = run(ToolRegistry().call("pause_recognition", {"person_id": "x"}, APP))
+    assert (r.status, r.code) == ("unavailable", "not_built")
 
 
 def custom_registry(**flags):
@@ -600,8 +609,9 @@ def test_body_tools_against_the_phone_body_over_loopback():
 
 
 def test_body_tool_handlers_import_nothing_that_could_touch_the_system():
-    """The handlers' module may use only asyncio, a counter, logging, the brain's own body layer and the named
-    limits (brain/limits.py holds only constants, H-11)."""
+    """The handlers' module may use only asyncio, a counter, logging, the brain's own body layer, the named
+    limits (brain/limits.py holds only constants, H-11) and the frame broker, which keeps stills in memory and is held to
+    the same rule below."""
     tree = ast.parse(Path(body_tools.__file__).read_text(encoding="utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -610,9 +620,14 @@ def test_body_tool_handlers_import_nothing_that_could_touch_the_system():
         elif isinstance(node, ast.ImportFrom):
             imported.add("." * node.level + (node.module or ""))
     assert imported == {"__future__", "asyncio", "itertools", "logging", "typing", "..body.base", "..body.types",
-                        "..transport.protocol", ".tools", "..limits"}
-    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree)
-                                                                         if isinstance(n, ast.Attribute)}
+                        "..transport.protocol", ".tools", "..limits", "..vision.frames"}
+    frames = ast.parse(Path(FrameBroker.__init__.__code__.co_filename).read_text(encoding="utf-8"))
+    assert {a.name for n in ast.walk(frames) if isinstance(n, ast.Import) for a in n.names} == {"asyncio", "dataclasses", "logging", "time"}
+    assert {"." * n.level + (n.module or "") for n in ast.walk(frames) if isinstance(n, ast.ImportFrom)} == {
+        "__future__", "collections", "collections.abc", "..body.base", "..body.types", "..limits", "..transport.protocol",
+        ".faceservice", ".opencvface"}  # the last two for decoding bytes only
+    nodes = [*ast.walk(tree), *ast.walk(frames)]
+    names = {n.id for n in nodes if isinstance(n, ast.Name)} | {n.attr for n in nodes if isinstance(n, ast.Attribute)}
     assert not names & {"open", "exec", "eval", "compile", "__import__", "system", "Popen", "getattr"}
 
 

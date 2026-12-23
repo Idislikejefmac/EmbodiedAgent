@@ -476,3 +476,18 @@ def test_suite_policy_is_unchanged_after_these_tests():
     with pytest.raises(EgressDenied):
         socket.getaddrinfo("api.anthropic.com", 443)
     assert asyncio.iscoroutinefunction(AnthropicModel.complete) and json
+
+
+def test_no_log_holds_a_request_body_whatever_the_sdks_variable_or_the_root_level_say(monkeypatch, caplog):
+    import logging
+
+    from brain.egress import SDK_LOGGERS
+
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+    for name in SDK_LOGGERS:  # as the SDK's import leaves them when the variable is set
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.DEBUG)
+    caplog.set_level(logging.DEBUG)
+    build_anthropic_client(CANARY_KEY, policy=API)
+    assert "ANTHROPIC_LOG" not in os.environ
+    for name in SDK_LOGGERS:
+        assert not logging.getLogger(name + ".child").isEnabledFor(logging.INFO)
