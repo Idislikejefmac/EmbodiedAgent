@@ -29,6 +29,7 @@ Deferred to the card that owns the device side: pose, stills and the speaker (`p
 ## 2. Tool schemas and the registry (what P0-07 builds on)
 
 - The allowlist is `brain/agent/tools.v0.json`. **Listed** (input and output schemas): `get_pose`, `capture_image`, `speak`, `listen`, `who_is_present`, `navigate_to`, `stop`, `get_body_status`. **Reserved** (name, class, channels and sensitive flag fixed now; schema written by the owning card): `where_am_i`, `route_to`, `describe_place`, `list_waypoints`, `recall`, `save_waypoint`, `remember`, `set_quiet`, `start_enrollment` (sensitive), `delete_person_data` (sensitive).
+- **`delete_person_data` is console only** (DEC-004): no speaker, however well identified, can delete a person by voice.
 - **Stop, quiet and mute are three things** (Jeff, 13 Nov). `stop` is a one-shot interrupt. Quiet mode is its own persistent tool, `set_quiet` (on or off), reserved here and built at P5-02; the app channel may call it because it only reduces activity. Microphone mute is a button in the app, not an agent tool.
 - **Times shown to the agent are ages and durations in milliseconds**, never clock values (Jeff, 13 Nov): `get_pose.age_ms`, `capture_image.age_ms`, `listen.ended_ms_ago` and `listen.duration_ms`.
 - Every tool has `class`, `channels` (`app`, `console`) and `sensitive`, and may set `timeout_s` and `timeout_plus_arg` (`listen` waits its `timeout_s` argument plus 10 s; the default is 15 s).

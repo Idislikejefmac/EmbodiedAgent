@@ -31,9 +31,18 @@ path and boundary). Before a tool runs, the text so far is spoken as it stands a
 model writes again; a tool that takes longer than TTS_FILLER_AFTER_S gets one "One moment." per turn. The turn ends
 once the model's text is complete; the engine hands the last sentences to the body in its own time. `interrupt()`
 stops the model stream (or a retry wait: no further call is made), a running tool call, the sentence queue and the
-body's speech together (the turn ends `cancelled` and keeps nothing; a turn already ending with a failure says no fixed
-line). A reply already partly spoken is never retried, since the retry would say it again. Without an engine the whole
+body's speech together (the turn ends `cancelled`; a turn already ending with a failure says no fixed line).
+A reply already partly spoken is never retried, since the retry would say it again. Without an engine the whole
 reply is said at the end, as before.
+
+**What is kept of a finished turn**: its messages without the thinking blocks (`_finished`). The API ties a thinking
+block to everything before it, so trimming old turns (HISTORY_TURNS_MAX) or replacing an old picture would make the kept
+ones invalid and the request can be refused (HTTP 400). The turn in progress keeps its thinking, as the API requires
+while tools run. An interrupted turn, or a finished one whose speech was cut off, is kept as the person's words and the
+sentences they heard, marked INTERRUPTED_MARK, without its tool calls. A failed turn keeps nothing.
+
+**The agent's world**: the system prompt and the owner's household notes (`load_household`) are fixed for the run, so they
+stay cacheable; the local date and time change, so they go into each turn's own message (CLOCK_LABEL), written by code.
 """
 
 from __future__ import annotations
@@ -50,20 +59,23 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import obs
 from ..body.types import Image
 from ..config import Config
-from ..limits import (CONSOLE_MAX_CHARS, HISTORY_TURNS_MAX, MAX_IMAGES_IN_CONTEXT, MAX_TURN_SECONDS,
-                      MAX_TURN_TOOL_CALLS, MODEL_CALL_TIMEOUT_S, MODEL_RETRIES_MAX, MODEL_RETRY_BACKOFF_S,
+from ..limits import (CONSOLE_MAX_CHARS, HISTORY_TURNS_MAX, HOUSEHOLD_FILE_MAX_BYTES, MAX_IMAGES_IN_CONTEXT,
+                      MAX_TURN_SECONDS, MAX_TURN_TOOL_CALLS, MODEL_CALL_TIMEOUT_S, MODEL_RETRIES_MAX, MODEL_RETRY_BACKOFF_S,
                       POKE_MIN_INTERVAL_S, SYSTEM_PROMPT_MAX_BYTES, TOOL_RESULT_MAX_BYTES, TTS_FILLER_AFTER_S,
                       TURN_GRACE_S)
 from ..obs.files import read_capped
+from ..transport.protocol import now_us
 from .budget import Refusal, SpendGuard
 from .capture import PromptCapture
 from .model import ModelClient, ModelFailure, ModelReply, ModelRequest, TextSink, ToolCall, Usage, describe_failure
+from .timing import TurnTiming
 from .tools import Caller, InputSource, ToolRegistry, ToolResult
 
 if TYPE_CHECKING:
@@ -71,11 +83,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("brain.agent.loop")
 
-SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "system_v0.md"
+SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "system_v1.md"
+HOUSEHOLD_FILE = "household.txt"  # in the data folder (git-ignored); optional
+HOUSEHOLD_INTRO = "Notes about this home, written by its owner on the computer you run on:"
 MEMORY_PLACEHOLDER = "Memory notes about people and places: none yet."
 IMAGE_TOKENS_WORST = 3136  # (1568 / 28) squared: the most one picture can cost in input tokens
-CHARS_PER_TOKEN_LOW = 3  # a cautious chars-per-token ratio for the reservation estimate (real text is about 4)
+CHARS_PER_TOKEN_LOW = 2  # cautious, for the reservation: the vendor gives about 2.5 characters a token (Haiku 5.5 page, 23 Dec 2026)
 IMAGE_REMOVED_NOTE = "(An earlier picture was removed from this conversation to keep its cost down.)"
+CLOCK_LABEL = "[clock]"  # the local date and time, added to each turn by code
+INTERRUPTED_MARK = "(interrupted)"  # ends what is kept of a reply that was cut off
 FILLER_LINE = "One moment."  # said once per turn when a tool runs longer than TTS_FILLER_AFTER_S (streamed speech only)
 
 FALLBACK = {
@@ -99,7 +115,7 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
 class PromptError(ValueError):
-    """The system prompt file cannot be used; the agent does not start (fail closed)."""
+    """The system prompt or household file cannot be used; the agent does not start (fail closed)."""
 
 
 @dataclass(frozen=True)
@@ -125,6 +141,40 @@ def load_system_prompt(path: Path | None = None) -> SystemPrompt:
     if any(unicodedata.category(c) in ("Cc", "Cf") and c not in "\n\r\t" for c in text):
         raise PromptError(f"the system prompt {p.name} holds control or invisible characters")
     return SystemPrompt(text.replace("\r\n", "\n").strip(), hashlib.sha256(data).hexdigest(), p.name)
+
+
+def load_household(data_dir: Path) -> str:
+    """The owner's notes about the home in `<data_dir>/household.txt` (who lives there, where), or "" when there is no
+    such file. Trusted text: only someone at this computer can write it, no tool can. Lines starting with # are left out.
+    Larger than HOUSEHOLD_FILE_MAX_BYTES, unreadable, not UTF-8 or with control characters: PromptError."""
+    path = Path(data_dir) / HOUSEHOLD_FILE
+    data, why = read_capped(path, HOUSEHOLD_FILE_MAX_BYTES)
+    if data is None:
+        if why == "missing":
+            return ""
+        raise PromptError(f"{HOUSEHOLD_FILE} cannot be used ({why})")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise PromptError(f"{HOUSEHOLD_FILE} is not UTF-8 text") from None
+    if any(unicodedata.category(c) in ("Cc", "Cf") and c not in "\n\r\t" for c in text):
+        raise PromptError(f"{HOUSEHOLD_FILE} holds control or invisible characters")
+    return "\n".join(line.rstrip() for line in text.splitlines() if not line.lstrip().startswith("#")).strip()
+
+
+def local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+           "December")
+
+
+def clock_line(t: datetime) -> str:
+    """`t` as the line each turn carries, in English whatever the computer's language."""
+    return (f"{CLOCK_LABEL}: {_DAYS[t.weekday()]} {t.day} {_MONTHS[t.month - 1]} {t.year}, {t.hour % 12 or 12}:{t.minute:02d} "
+            f"{'am' if t.hour < 12 else 'pm'} local time")
 
 
 # ---- input and output text ---------------------------------------------------------------------------------
@@ -167,13 +217,14 @@ class TurnInput:
     kind: str = "text"
     images: tuple[Image, ...] = ()
     careful: bool = False
+    timing: TurnTiming | None = None  # a spoken turn's clock (brain/talk.py): the loop fills in its turn id and first text
 
 
 @dataclass(frozen=True)
 class TurnResult:
     turn_id: str
     outcome: str  # ok, budget, loop_limit, timeout, refusal, empty, truncated, malformed, model_error, internal,
-    #   cancelled (interrupted: nothing kept, nothing more said)
+    #   cancelled (interrupted: nothing more said)
     reply: str  # what was said (or printed when it could not be said)
     spoken: bool
     tool_calls: int
@@ -191,10 +242,12 @@ class AgentSettings:
     max_tokens: int = 1024
     live_effort: str | None = "low"
     careful_effort: str | None = "medium"
+    live_thinking: bool = True  # [models] live_thinking; the careful-looking model always keeps its own default
 
     @classmethod
     def from_config(cls, config: Config) -> AgentSettings:
-        return cls(config.models.live_conversation, config.models.careful_looking, config.caps.max_tokens)
+        return cls(config.models.live_conversation, config.models.careful_looking, config.caps.max_tokens,
+                   live_thinking=config.models.live_thinking == "on")
 
 
 class PokeGate:
@@ -235,6 +288,8 @@ class _Turn:
     spoke: bool = False
     warning: str | None = None
     interrupted: bool = False
+    heard: str = ""  # the streamed sentences the person had heard when interrupted
+    said: list[str] = field(default_factory=list)  # what the model said through the speak tool
     filler_said: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)  # set by interrupt(): cuts a retry wait short
 
@@ -243,9 +298,40 @@ class _Turn:
 
 
 @dataclass
+class _Streamed:
+    """What one model call has streamed so far."""
+
+    chars: int = 0  # of text already handed on (and maybe spoken)
+    first_at: float | None = None  # monotonic time of the first text
+
+
+@dataclass
 class _Kept:
+    turn_id: str
     messages: list[dict[str, Any]]
-    sources: list[InputSource]
+    sources: list[InputSource]  # of everything the turn's text can derive from: its own content and all before it
+    said: list[str]
+    cut: bool = False  # already kept as interrupted
+
+
+def _finished(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A finished turn's messages as they are kept: every thinking block out (all of them, never some: the API allows
+    no gap), and no empty text or empty message, which it refuses."""
+    out = []
+    for m in messages:
+        content = m["content"]
+        if m["role"] == "assistant":
+            content = [b for b in content if b.get("type") not in ("thinking", "redacted_thinking")
+                       and not (b.get("type") == "text" and not b["text"].strip())]
+            content = content or [{"type": "text", "text": "(no words)"}]
+        out.append({**m, "content": content})
+    return out
+
+
+def _cut_short(user: dict[str, Any], words: list[str]) -> list[dict[str, Any]]:
+    """An interrupted turn as it is kept: what the person said, and the words they heard, marked."""
+    text = " ".join([w for w in words if w.strip()] + [INTERRUPTED_MARK])
+    return [user, {"role": "assistant", "content": [{"type": "text", "text": text}]}]
 
 
 def _image_block(image: Image) -> dict[str, Any]:
@@ -294,7 +380,8 @@ class Agent:
     def __init__(self, registry: ToolRegistry, model: ModelClient, guard: SpendGuard, *, settings: AgentSettings,
                  prompt: SystemPrompt, capture: PromptCapture | None = None, on_text: TextSink | None = None,
                  speech: TtsEngine | None = None, filler: bool = True,
-                 approve_picture: PictureApproval | None = None):
+                 approve_picture: PictureApproval | None = None, household: str = "",
+                 clock: Callable[[], datetime] = local_now):
         self.registry = registry
         # Pictures to the model (Jeff, 13 Dec 2026: "look: ask me each time"): a picture goes into a request only
         # if this says yes for that picture. None (the default) says no to every picture: the console approval is
@@ -304,6 +391,8 @@ class Agent:
         self.guard = guard
         self.settings = settings
         self.prompt = prompt
+        self.household = household  # load_household(); fixed for the run
+        self.clock = clock
         self.capture = capture
         self.on_text = on_text
         self.speech = speech  # streamed speech (card P2-05); None: the whole reply is said at the end
@@ -336,7 +425,8 @@ class Agent:
         self._kept.clear()
 
     def _system_blocks(self) -> tuple[dict[str, Any], ...]:
-        return ({"type": "text", "text": self.prompt.text},
+        notes = ({"type": "text", "text": f"{HOUSEHOLD_INTRO}\n{self.household}"},) if self.household else ()
+        return ({"type": "text", "text": self.prompt.text}, *notes,
                 {"type": "text", "text": MEMORY_PLACEHOLDER, "cache_control": {"type": "ephemeral"}})
 
     def _tools(self, caller: Caller) -> tuple[dict[str, Any], ...]:
@@ -374,7 +464,8 @@ class Agent:
         careful = t.inp.careful
         s = self.settings
         return ModelRequest(s.careful_model if careful else s.live_model, s.max_tokens, self._system_blocks(),
-                            self._tools(caller), tuple(messages), s.careful_effort if careful else s.live_effort)
+                            self._tools(caller), tuple(messages), s.careful_effort if careful else s.live_effort,
+                            thinking=careful or s.live_thinking)
 
     def _user_message(self, inp: TurnInput) -> tuple[dict[str, Any], int]:
         if inp.kind == "poke":
@@ -383,7 +474,8 @@ class Agent:
         else:
             text, cut = clean_input(inp.text)
             label = _LABEL.get(inp.source, "[app | unknown speaker]")
-        content: list[dict[str, Any]] = [{"type": "text", "text": f"{label}: {text or '(nothing was said)'}"}]
+        content: list[dict[str, Any]] = [{"type": "text", "text": f"{label}: {text or '(nothing was said)'}"},
+                                         {"type": "text", "text": clock_line(self.clock())}]
         content += [self._picture_block(img) for img in inp.images]
         return {"role": "user", "content": content}, len(text) + (1 if cut else 0)
 
@@ -404,7 +496,10 @@ class Agent:
         except ValueError:
             source = InputSource.BODY  # an unknown source is treated as the least privileged
         images = tuple(i for i in inp.images if isinstance(i, Image))
-        t.inp = TurnInput(inp.text if isinstance(inp.text, str) else "", source, inp.kind, images, bool(inp.careful))
+        t.inp = TurnInput(inp.text if isinstance(inp.text, str) else "", source, inp.kind, images, bool(inp.careful),
+                          inp.timing)
+        if inp.timing is not None:
+            inp.timing.turn_id = turn_id
         t.sources = [source] + [InputSource.BODY] * len(images)
         self._current = t
         if self.speech is not None:
@@ -521,9 +616,11 @@ class Agent:
         self.speech.flush()
 
     def _cancelled(self, t: _Turn) -> TurnResult:
-        """End an interrupted turn: nothing of it is kept and nothing more is said (the caller wanted silence)."""
+        """End an interrupted turn: nothing more is said (the caller wanted silence). What the person said and heard is
+        kept; the unfinished reply's thinking and tool calls are not."""
         log.info("turn %s interrupted", t.turn_id)
-        t.messages = []
+        t.messages = _cut_short(t.messages[0], [*t.said, t.heard])
+        self._commit(t, cut=True)
         return TurnResult(t.turn_id, "cancelled", "", False, t.tool_calls, t.model_calls, self._caller(t).channel.value,
                           t.cost, "interrupted", None)
 
@@ -533,8 +630,11 @@ class Agent:
         speaking. Returns True if a turn was running. Never raises."""
         t = self._current
         if t is not None:
+            if not t.interrupted:
+                t.heard = self._heard(t.turn_id)[0]
             t.interrupted = True
             t.wake.set()
+        self._keep_only_heard()
         for task in (self._model_task, self._tool_task):  # the model stream, or a tool call that is running
             if task is not None and not task.done():
                 task.cancel()
@@ -544,6 +644,24 @@ class Agent:
             except Exception as e:  # broad-except: an interrupt must always return
                 log.warning("interrupt: the speech could not be cancelled (%s)", type(e).__name__)
         return t is not None
+
+    def _heard(self, turn_id: str) -> tuple[str, bool]:
+        """(the streamed sentences of a turn heard so far, is there nothing more to come)."""
+        try:
+            h = self.speech.heard(turn_id) if self.speech is not None else None
+        except Exception as e:  # broad-except: an interrupt must always return
+            log.warning("what was heard is not known (%s)", type(e).__name__)
+            h = None
+        return ("", True) if h is None else (h.text, h.complete)
+
+    def _keep_only_heard(self) -> None:
+        """A reply is often written long before it has been spoken. One cut off now, though its turn is finished, is
+        kept as what was heard. No thinking follows it in the conversation, so this edit is safe (see `_finished`)."""
+        for k in self._kept:
+            if not k.cut:
+                heard, complete = self._heard(k.turn_id)
+                if not complete:
+                    k.messages, k.cut = _cut_short(k.messages[0], [*k.said, heard]), True
 
     async def speak_line(self, text: str, suggested_id: str = "") -> str | None:
         """Say one line through the `speak` tool with the current turn's Caller (the streamed-speech `Say`).
@@ -556,8 +674,11 @@ class Agent:
         uid = r.content.get("utterance_id")
         return uid if isinstance(uid, str) else None
 
-    def _commit(self, t: _Turn) -> None:
-        self._kept.append(_Kept(t.messages, t.sources))
+    def _commit(self, t: _Turn, *, cut: bool = False) -> None:
+        # The reply may repeat anything it was made from, so the turn carries the sources of its whole context: when an
+        # older turn is trimmed, app content repeated in a later one still counts as app content.
+        sources = list(dict.fromkeys(self.context_sources() + t.sources))
+        self._kept.append(_Kept(t.turn_id, t.messages if cut else _finished(t.messages), sources, t.said, cut))
         while len(self._kept) > HISTORY_TURNS_MAX:
             self._kept.pop(0)
 
@@ -586,6 +707,8 @@ class Agent:
         t.sources.append(InputSource.TOOL_RESULT)
         if call.name == "speak" and r.ok:
             t.spoke = True
+            if isinstance(call.arguments, dict):
+                t.said.append(str(call.arguments.get("text", "")))
         return self._tool_result_block(call, r)
 
     def _picture_block(self, image: Image) -> dict[str, Any]:
@@ -626,51 +749,66 @@ class Agent:
                 t.warning = None
                 return "budget", res.cap
             call_id = f"m-{next(self._call_numbers)}"
-            t.model_calls += 1
-            obs.emit("model.call_start", f"{request.model} request", model=request.model, call=call_id,
-                     attempt=attempt, est_in_tok=est, max_out_tok=request.max_tokens, tools=len(request.tools),
-                     messages=len(request.messages), client=self.model.name)
-            if self.capture is not None:
-                self.capture.request(call_id, request)
-            t0 = time.monotonic()
             failure: ModelFailure | None = None
             reply: ModelReply | None = None
-            timeout = min(MODEL_CALL_TIMEOUT_S, t.remaining())
-            streamed = [0]  # characters of this attempt's text already handed on (and maybe spoken)
-            try:
-                if timeout <= 0:
-                    raise ModelFailure("timeout")
-                task = asyncio.ensure_future(self.model.complete(request, self._sink(t, streamed)))
-                self._model_task = task
+            streamed = _Streamed()
+            sent = settled = False
+            try:  # whatever happens in here, the reservation is settled exactly once
+                t.model_calls += 1
+                obs.emit("model.call_start", f"{request.model} request", model=request.model, call=call_id,
+                         attempt=attempt, est_in_tok=est, max_out_tok=request.max_tokens, tools=len(request.tools),
+                         messages=len(request.messages), client=self.model.name, thinking=request.thinking)
+                if self.capture is not None:
+                    self.capture.request(call_id, request)
+                t0 = time.monotonic()
+                timeout = min(MODEL_CALL_TIMEOUT_S, t.remaining())
                 try:
-                    reply = await asyncio.wait_for(task, timeout)
-                finally:
-                    self._model_task = None
-                if not isinstance(reply, ModelReply):
-                    raise ModelFailure("malformed")
-            except ModelFailure as e:
-                failure = e
-            except TimeoutError:
-                failure = ModelFailure("timeout")
-            except asyncio.CancelledError:
-                me = asyncio.current_task()
-                if not t.interrupted or (me is not None and me.cancelling()):
-                    raise  # this turn itself is being cancelled, not interrupted
-                # Interrupted: the stream may have billed its input already; charge the cautious estimate.
-                failure = ModelFailure("cancelled", usage=Usage(input_tok=est, output_tok=streamed[0] // 3 + 1))
-            except Exception as e:  # broad-except: a model client bug is one failed call, not a crashed turn
-                log.warning("the model client raised %s; treated as a failed call", type(e).__name__)
-                failure = ModelFailure("internal")
-            cost, warning = self.guard.settle(res, reply.usage if reply is not None else failure.usage if failure else None)
+                    if timeout <= 0:
+                        raise ModelFailure("timeout", maybe_billed=False)  # never sent
+                    sent = True
+                    task = asyncio.ensure_future(self.model.complete(request, self._sink(t, streamed)))
+                    self._model_task = task
+                    try:
+                        got = await asyncio.wait_for(task, timeout)
+                    finally:
+                        self._model_task = None
+                    if not isinstance(got, ModelReply):
+                        raise ModelFailure("malformed")
+                    reply = got
+                except ModelFailure as e:
+                    failure = e
+                except TimeoutError:
+                    failure = ModelFailure("timeout")
+                except asyncio.CancelledError:
+                    me = asyncio.current_task()
+                    if not t.interrupted or (me is not None and me.cancelling()):
+                        raise  # this turn itself is being cancelled, not interrupted
+                    # Interrupted. Thinking and tool-call text are billed as output but never reach the sink, so how
+                    # much was produced is unknown: charged like any other call that gave no usable reply.
+                    failure = ModelFailure("cancelled")
+                except Exception as e:  # broad-except: a model client bug is one failed call, not a crashed turn
+                    log.warning("the model client raised %s; treated as a failed call", type(e).__name__)
+                    failure = ModelFailure("internal")
+                settled = True  # before the call, so that nothing can charge it a second time
+                if reply is not None:
+                    cost, warning = self.guard.settle(res, reply.usage)
+                else:  # a failed call may still be billed: the reserved worst case, unless it certainly never ran
+                    cost, warning = self.guard.settle(res, failure.usage if failure else None,
+                                                      failed=failure is None or failure.maybe_billed)
+            finally:
+                if not settled:  # leaving by an exception: free only if the request was never sent
+                    self.guard.settle(res, None, failed=sent)
             t.cost += cost
             if warning and not t.warning:
                 t.warning = warning
             ms = round((time.monotonic() - t0) * 1000, 1)
+            first_delta_ms = None if streamed.first_at is None else round((streamed.first_at - t0) * 1000, 1)
             if reply is not None:
                 u = reply.usage
                 obs.emit("model.call_end", f"{request.model} {reply.stop_reason}", model=request.model, call=call_id,
                          ok=True, stop=reply.stop_reason, in_tok=u.input_tok, out_tok=u.output_tok,
                          cache_read_tok=u.cache_read_tok, cache_write_tok=u.cache_write_tok, ms=ms,
+                         first_delta_ms=first_delta_ms,
                          blocks=len(reply.blocks), tool_calls=len(reply.tool_calls), dropped=reply.dropped,
                          text_cut=reply.text_cut)
                 if self.capture is not None:
@@ -679,14 +817,15 @@ class Agent:
             if failure is None:  # cannot happen; keeps the types honest
                 failure = ModelFailure("internal")
             obs.emit("model.call_end", f"{request.model} failed: {failure.code}", model=request.model, call=call_id,
-                     ok=False, ms=ms, attempt=attempt, level="INFO" if failure.code == "cancelled" else "WARNING",
+                     ok=False, ms=ms, first_delta_ms=first_delta_ms, attempt=attempt,
+                     level="INFO" if failure.code == "cancelled" else "WARNING",
                      **describe_failure(failure))
             if self.capture is not None:
                 self.capture.failure(call_id, failure)
             if failure.code == "bad_request":
                 self.reset()  # the conversation itself may be what the API refused: start it afresh
             wait = min(max(failure.retry_after_s or 0.0, MODEL_RETRY_BACKOFF_S), MODEL_RETRY_BACKOFF_S * 4)
-            if failure.retryable and streamed[0] and self.speech is not None:
+            if failure.retryable and streamed.chars and self.speech is not None:
                 log.info("turn %s: the failed call had already been partly spoken; not retried", t.turn_id)
             elif failure.retryable and attempt < MODEL_RETRIES_MAX and t.remaining() > wait + 1.0:
                 attempt += 1
@@ -697,10 +836,14 @@ class Agent:
                 continue
             return MODEL_FAILURE_OUTCOME.get(failure.code, "model_error"), failure.code
 
-    def _sink(self, t: _Turn, streamed: list[int]) -> TextSink:
+    def _sink(self, t: _Turn, streamed: _Streamed) -> TextSink:
         """The text callback for one model call: the console display (`on_text`) and the streamed speech."""
         def sink(piece: str) -> None:
-            streamed[0] += len(piece)
+            streamed.chars += len(piece)
+            if streamed.first_at is None:
+                streamed.first_at = time.monotonic()
+                if t.inp.timing is not None and t.inp.timing.first_text_us is None:
+                    t.inp.timing.first_text_us = now_us()
             if self.on_text is not None:
                 try:
                     self.on_text(piece)

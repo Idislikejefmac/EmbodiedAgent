@@ -140,6 +140,9 @@ _ALL = [
     _t("turn.start", "agent", "INFO", "an agent turn started (turn id, content sources; never the words)",
        card="P0-07"),
     _t("turn.end", "agent", "INFO", "an agent turn ended (outcome, tool calls, duration)", card="P0-07"),
+    _t("turn.timing", "agent", "INFO", "one spoken turn's times in ms from the button's release: transcript, the model's "
+       "first text, first sentence ready, first audio (null: did not happen or not reported); outcome, model, thinking",
+       card="P2-06"),
     _t("demo.step", "demo", "INFO", "a step of the scripted demo session (python -m brain demo-trace)"),
     # ---- the model, the spend guard and the prompt capture (brain/agent, P0-07) ----
     _t("model.call_start", "model", "INFO", "a model request started (model id, input tokens estimate, tools offered)",
@@ -259,6 +262,7 @@ ENTRY_COVERAGE: dict[str, tuple[str, ...]] = {
     "cli_command.brain.mic-check": ("body.stream", "body.audio"),
     "cli_command.brain.tts-check": ("speech.sentence", "speech.playback", "speech.reply_end"),
     "cli_command.brain.capture-check": ("body.frame", "body.request"),
+    "cli_command.brain.talk": ("turn.start", "turn.end", "model.call_start", "model.call_end", "cost.update", "turn.timing"),
     "cli_command.brain.chat": ("turn.start", "turn.end", "model.call_start", "model.call_end", "cost.update"),
     "message.speak_local": ("body.speak", "body.request"),
 }
@@ -273,5 +277,6 @@ ENTRY_EXEMPT: dict[str, str] = {
     "cli_command.brain.health": "prints data/health.json; reads only, decides nothing",
     "cli_command.brain.people": "the person registry at the console: deliberately no events, so no name or person_id reaches the log files; the encrypted registry's own deletion record is its trace (P3-01)",
     "cli_command.brain.face-check": "laptop-only check of the face models on live stills: prints its own report, saves nothing and emits no events, so no face score reaches the log files",
+    "cli_command.brain.face-sheet": "runs the face service on a folder of pictures and writes one contact sheet under data/: prints its own report and emits no events, so no face detail reaches the log files",
     "cli_command.migrate.*": "tools/migrate.py is a separate offline tool with its own report, not the running brain",
 }

@@ -42,8 +42,9 @@ same for a line whose playback was reported before its rename to the body's id.
 **Cancel.** `Agent.interrupt()` is one call: it abandons the model call (its stream stops), drops the sentence
 queue, and calls `Body.stop(motion=False, audio=True)`, which sends `stop_audio_out`; the phone cuts off what is
 playing and drops its queue. It also stops a tool call that is running, and cuts short a wait before a retry (no
-further model call is made). A turn still being written ends with outcome `cancelled` and nothing of it is kept in
-the conversation. A turn already written only stops speaking. A turn that is ending with a failure says no fixed
+further model call is made). A turn still being written ends with outcome `cancelled`; a turn already
+written only stops speaking. Either way the conversation keeps the sentences heard, marked `(interrupted)`
+([`agent_loop.md`](agent_loop.md), "What is kept of a turn"). A turn that is ending with a failure says no fixed
 apology once interrupted. An interrupted model call is charged its cautious input estimate (the stream may already
 have billed). A reply already partly spoken is never retried after a failure, since the retry would say it again. A
 cancel touches only what was on the body when it came: a new reply that starts while the stop is on its way keeps its

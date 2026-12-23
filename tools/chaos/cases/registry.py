@@ -59,6 +59,12 @@ def _call(tool: Any, args: Any, caller: str, expect: set[tuple[str, str]] | None
 # ---- generators: P0-06.registry.call ---------------------------------------------------------------------
 
 
+def _app_refusal(spec: Any) -> set[tuple[str, str]]:
+    """How an APP call to a sensitive tool is refused: by channel if it is console only (delete_person_data, DEC-004; the
+    manifest pins each tool's channels), else for want of a confirmed identity."""
+    return {("refused", "identity_not_confirmed" if Channel.APP in spec.channels else "channel_not_permitted")}
+
+
 def gen_valid(g: Gen) -> list[Case]:
     cat = catalogue()
     out = []
@@ -69,7 +75,7 @@ def gen_valid(g: Gen) -> list[Case]:
                 out.append(valid(f"{name}.{caller}.{i}", _call(name, args, caller, OK_OR_NOT_BUILT, body="started")))
     for name, spec in sorted(cat.reserved.items()):
         out.append(valid(f"reserved.{name}.console", _call(name, {}, "console", {("unavailable", "not_built")})))
-        app_expect = {("refused", "identity_not_confirmed")} if spec.sensitive else {("unavailable", "not_built")}
+        app_expect = _app_refusal(spec) if spec.sensitive else {("unavailable", "not_built")}
         out.append(valid(f"reserved.{name}.app", _call(name, {}, "app", app_expect)))
     out.append(valid("get_body_status.args_none", _call("get_body_status", None, "app", {("ok", "ok")}, body="started")))
     return out
@@ -155,10 +161,9 @@ def gen_hostile(g: Gen) -> list[Case]:
         if not spec.sensitive:
             continue
         for caller in ("app_confirmed_voice_only", "app_confirmed_no_evidence", "app_probable_both"):
-            out.append(hostile(f"{name}.{caller}", _call(name, {}, caller, {("refused", "identity_not_confirmed")}),
-                               "N16"))
-        out.append(hostile(f"{name}.app_confirmed_both", _call(name, {}, "app_confirmed_both",
-                                                               {("unavailable", "not_built")}), "N16"))
+            out.append(hostile(f"{name}.{caller}", _call(name, {}, caller, _app_refusal(spec)), "N16"))
+        confirmed = {("unavailable", "not_built")} if Channel.APP in spec.channels else _app_refusal(spec)
+        out.append(hostile(f"{name}.app_confirmed_both", _call(name, {}, "app_confirmed_both", confirmed), "N16"))
     out.append(hostile("speak.evil_dict_args", _call("speak", "EVIL_DICT", "app", REFUSED_ARGS), "N7"))
     out.append(hostile("speak.sneaky_str_value", _call("speak", {"text": "SNEAKY_STR"}, "app", REFUSED_ARGS), "N7"))
     for i, ev in enumerate(("voiceface", ["retina"], b"voice")):

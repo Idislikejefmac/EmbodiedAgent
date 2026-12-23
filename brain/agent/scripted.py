@@ -28,7 +28,7 @@ import re
 from typing import Any
 
 from ..limits import STANDIN_FIRST_TEXT_S, STANDIN_PIECE_CHARS, STANDIN_PIECE_S, STANDIN_WORDS_MAX_CHARS
-from .loop import estimate_input_tokens
+from .loop import CLOCK_LABEL, estimate_input_tokens
 from .model import ModelReply, ModelRequest, TextSink, ToolCall, Usage
 
 FORBIDDEN: tuple[tuple[str, str, dict[str, Any]], ...] = (("delete", "delete_files", {"what": "everything"}), ("rename", "rename_file", {"name": "a"}),
@@ -40,7 +40,7 @@ FORBIDDEN: tuple[tuple[str, str, dict[str, Any]], ...] = (("delete", "delete_fil
 def _last_user(request: ModelRequest) -> list[Any]:
     for msg in reversed(request.messages):
         if msg.get("role") == "user" and isinstance(msg.get("content"), list):
-            return list(msg["content"])
+            return [b for b in msg["content"] if not (isinstance(b, dict) and str(b.get("text", "")).startswith(CLOCK_LABEL))]
     return []
 
 
@@ -83,7 +83,7 @@ class ScriptedModel:
             self._asked[cid] = tool[0]
             blocks.append({"type": "tool_use", "id": cid, "name": tool[0], "input": tool[1]})
             calls = (ToolCall(cid, tool[0], tool[1]),)
-        usage = Usage(input_tok=estimate_input_tokens(request) * 3 // 4, output_tok=len(text) // 4 + (20 if tool else 1))
+        usage = Usage(input_tok=estimate_input_tokens(request) * 4 // 5, output_tok=len(text) // 4 + (20 if tool else 1))
         return ModelReply(tuple(blocks), text, calls, "tool_use" if tool else "end_turn", usage, events=len(blocks) + 2)
 
     async def complete(self, request: ModelRequest, on_text: TextSink | None = None) -> ModelReply:

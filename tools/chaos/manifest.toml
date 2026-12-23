@@ -27,7 +27,7 @@ entry = [
   { id = "tool.who_is_present", kind = "tool", card = "P0-06", boundary = "B6", tool_class = "query", channels = ["app", "console"], sensitive = false },
 
   # ---- reserved_tool ----
-  { id = "reserved_tool.delete_person_data", kind = "reserved_tool", card = "P0-06", boundary = "B6", tool_class = "staged_delete", channels = ["app", "console"], sensitive = true },
+  { id = "reserved_tool.delete_person_data", kind = "reserved_tool", card = "P0-06", boundary = "B6", tool_class = "staged_delete", channels = ["console"], sensitive = true },
   { id = "reserved_tool.describe_place", kind = "reserved_tool", card = "P0-06", boundary = "B6", tool_class = "query", channels = ["app", "console"], sensitive = false },
   { id = "reserved_tool.list_waypoints", kind = "reserved_tool", card = "P0-06", boundary = "B6", tool_class = "query", channels = ["app", "console"], sensitive = false },
   { id = "reserved_tool.recall", kind = "reserved_tool", card = "P0-06", boundary = "B6", tool_class = "query", channels = ["app", "console"], sensitive = false },
@@ -617,6 +617,18 @@ entry = [
   { id = "cli_arg.brain.face-check.--wait", kind = "cli_arg", card = "P3-02", boundary = "B11" },
   { id = "cli_arg.brain.face-check.--threshold", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a number -1 to 1" },
   { id = "cli_arg.brain.face-check.--seed-check", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a flag" },
+  { id = "cli_command.brain.face-sheet", kind = "cli_command", card = "P3-02", boundary = "B11", note = "face service on a folder, one contact sheet under data/; docs/faces.md" },
+  { id = "cli_arg.brain.face-sheet.--folder", kind = "cli_arg", card = "P3-02", boundary = "B11", note = "a folder read in place: links, odd files and oversize files skipped" },
+  { id = "cli_arg.brain.face-sheet.--profile", kind = "cli_arg", card = "P3-02", boundary = "B11" },
+  { id = "config_key.faces", kind = "config_key", card = "P3-02", boundary = "B10" },
+  { id = "config_key.faces.backend", kind = "config_key", card = "P3-02", boundary = "B10", note = "a choice of one word today (opencv)" },
+  # ---- talk (23 Dec 2026, Jeff: "talk: build it"): P2-06 step 4 pulled ahead (brain/talk.py, brain/agent/timing.py) ----
+  { id = "cli_command.brain.talk", kind = "cli_command", card = "P2-06", boundary = "B11", note = "refuses with one line and exit 2 unless [models] allow_live_calls or --stand-in; the start checks are chat --live's" },
+  { id = "cli_arg.brain.talk.--body", kind = "cli_arg", card = "P2-06", boundary = "B11", note = "a choice of two words; argparse refuses anything else" },
+  { id = "cli_arg.brain.talk.--profile", kind = "cli_arg", card = "P2-06", boundary = "B11" },
+  { id = "cli_arg.brain.talk.--stand-in", kind = "cli_arg", card = "P2-06", boundary = "B11", note = "a flag" },
+  { id = "config_key.models.live_thinking", kind = "config_key", card = "P2-06", boundary = "B10", note = "a choice of two words (on, off)" },
+  { id = "event_type.turn.timing", kind = "event_type", card = "P2-06", boundary = "B10", status = "live" },
   # ---- P3-01 (13 Dec 2026): the person registry, console only (docs/privacy.md) ----
   { id = "cli_command.brain.people", kind = "cli_command", card = "P3-01", boundary = "B11", note = "console only; asks for the registry passphrase with getpass" },
   { id = "cli_arg.brain.people.--profile", kind = "cli_arg", card = "P3-01", boundary = "B11" },
@@ -630,6 +642,9 @@ entry = [
   { id = "file_site.brain/identity/registry.py:_read_tombstones", kind = "file_site", card = "P3-01", boundary = "B10" },
   { id = "file_site.brain/vault.py:Sealer.for_blob", kind = "file_site", card = "P3-01", boundary = "B10", note = "bytes only; flagged by name (open), touches no file" },
   { id = "file_site.brain/vision/facecheck.py:_read_json", kind = "file_site", card = "P3-02", boundary = "B10" },
+  { id = "file_site.brain/vision/facesheet.py:list_pictures", kind = "file_site", card = "P3-02", boundary = "B10" },
+  { id = "file_site.brain/vision/facesheet.py:make_sheet", kind = "file_site", card = "P3-02", boundary = "B10" },
+  { id = "file_site.brain/vision/facesheet.py:read_capped", kind = "file_site", card = "P3-02", boundary = "B10" },
 ]
 
 # ---- gate functions (docs/testing/00 section 4.4: E1a and E1b read this table) ---------------------------
@@ -873,6 +888,11 @@ reason = "face-check's read-only seed reader (no link, lstat first, size-capped 
 ids = ["file_site.brain/identity/registry.py:*", "file_site.brain/identity/console.py:*", "file_site.brain/vault.py:*"]
 card = "P3-01"
 reason = "the encrypted person registry (lstat first, size-capped before it is read, refuses links, header and key cost checked before scrypt, AES-GCM tag, schema version and integrity check, atomic replace) is covered by tests/test_identity_registry.py, including changed bytes, truncation, a wrong passphrase and an oversized file; no chaos experiment yet"
+
+[[exempt]]
+ids = ["file_site.brain/vision/facesheet.py:*"]
+card = "P3-02"
+reason = "the face-sheet folder reader (listed with lstat first, links and odd files skipped, size capped before and after the read; dimensions are read from the header and capped before decoding in opencvface.py) and the one contact sheet writer (a new folder, exclusive create) are covered by tests/test_face_service.py; no chaos experiment yet"
 
 [[exempt]]
 ids = ["file_site.brain/vision/facemodel.py:*"]

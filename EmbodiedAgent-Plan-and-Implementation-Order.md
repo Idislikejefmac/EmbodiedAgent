@@ -675,6 +675,8 @@ Canonical references to read at build time: the OWASP GenAI Security Project (LL
 
 **Risks.** Stale frame described as current. **Fallback.** Always include frame age in the tool result and let the prompt tell Claude to mention it if over 2 s.
 
+**Before any picture is approved.** Fix L4 of `docs/audits/2026-12-23-talk-review.md`: replacing an older picture in the middle of a turn invalidates that turn's thinking blocks (possible HTTP 400); apply the two-picture rule only when a turn is committed.
+
 ### P1-03 Session logging and replay
 
 **Phase** 1 · **Depends on** P0-05, P0-06 · **Effort** M · **C** 3 · **I** 4 · **Model** Opus 5.5 (every later card is developed and tested from these recordings) · **Tag** TRANSFERS
@@ -1048,6 +1050,8 @@ InsightFace is likely the more accurate face model, and a private home trial may
 **Acceptance test.** Pass: detects 19 of 20 clear frontal faces and returns no embedding for faces below the quality floor. Fail: embeddings returned for blurred or tiny faces.
 
 **Risks.** 640x480 stills make faces small beyond about 2 m. **Fallback.** Request a higher-resolution still only when a face is detected but too small.
+
+**Changed (13 Dec 2026, when built).** Built in `brain/vision/faceservice.py` (the `FaceBackend` interface, `FaceService`, quality, `FakeBackend`), `opencvface.py` (YuNet and SFace from the pinned `data/models/face/`, header-checked image decoding) and `facesheet.py`; tests in `tests/test_face_service.py`; `docs/faces.md` "The face service". Departures: (7) the InsightFace backend is DEFERRED, not built: it is new software under a research-only licence, which needs Jeff's consent. `[faces] backend` accepts only `"opencv"`; any other value stops the brain like an unknown key, and the switch is the config check. (8) The 20-photo run and the "19 of 20" acceptance are DEFERRED to Jeff (his rule: no photographs of people kept unless needed, and he is told; there are no test photos in the repo). `python -m brain face-sheet --folder PATH` runs the service on a folder he picks and writes one contact sheet with boxes into a new folder under `data/` (gitignored), to be deleted after looking; it was not run on any real photo. Step 2's "one face found in a test photo" is likewise unrun (synthetic images only; YuNet finds no face in noise, which the test checks). (3) Alignment is SFace's own `alignCrop` on the five YuNet landmarks, unchanged from `face-check`, so live vectors still match the digiKam seed; a 10-degree turn keeps cosine 0.9986 (limit `FACE_ROTATION_COS_MIN` 0.95, measured on a synthetic picture with fabricated landmarks). (4) Quality is the weakest of width, blur, brightness and frontalness (each scaled so its floor is 0.5); floors are in `brain/limits.py` and provisional, the blur floor (100) in particular awaits real numbers from the contact sheet. (5) The floor is `FACE_MIN_WIDTH_PX` 60 on the box width; `face-check` keeps its own `FACE_MIN_SIZE_PX` 40 (a development test that wants to see smaller faces). A too-small, blurred, dark, bright or turned-away face returns a status and a reason and never an embedding. (6) Detect plus one embed on 640x480 takes about 11 ms median on this laptop's CPU (limit 100). `face-check` keeps its own engine (its tests stub that engine's internals) and shares only YuNet's settings with the service. Not built: the larger-still request for a too-small face (T-P3-02-011, waits for P1-02) and the golden-embedding test (T-P3-02-008, needs a fixed real face).
 
 ### P3-03 Face enrollment from digiKam and live capture
 

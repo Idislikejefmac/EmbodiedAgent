@@ -380,13 +380,17 @@ def test_reserved_tools_exist_by_name_but_are_not_built():
         # refusal, logged and counted, even though the tool does not exist yet.
         jeff = Caller(Channel.APP, ConfidenceBand.CONFIRMED, {"voice", "face"}, "p-jeff")
         for name in sensitive:
+            want = "channel_not_permitted" if name == "delete_person_data" else "identity_not_confirmed"
             for caller in (APP, Caller(Channel.APP, ConfidenceBand.CONFIRMED, {"voice"}),
                            Caller(Channel.APP, ConfidenceBand.PROBABLE, {"voice", "face"})):
                 r = await registry.call(name, {"person_id": "p-1"}, caller)
-                assert (r.status, r.code) == ("refused", "identity_not_confirmed"), name
-            for caller in (jeff, CONSOLE):
-                assert (await registry.call(name, {"person_id": "p-1"}, caller)).code == "not_built"
+                assert (r.status, r.code) == ("refused", want), name
+            assert (await registry.call(name, {"person_id": "p-1"}, CONSOLE)).code == "not_built"
         assert registry.refusals == 6
+        assert (await registry.call("start_enrollment", {"person_id": "p-1"}, jeff)).code == "not_built"
+        # DEC-004: deleting a person is console only, even for a speaker confirmed by voice and face.
+        r = await registry.call("delete_person_data", {"person_id": "p-1"}, jeff)
+        assert (r.status, r.code) == ("refused", "channel_not_permitted")
 
     run(go())
     assert ran == []

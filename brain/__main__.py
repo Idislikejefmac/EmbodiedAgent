@@ -1,5 +1,5 @@
-"""python -m brain [info|serve|probe|pair|body-check|chat|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check|
-capture-check|face-check|people].
+"""python -m brain [info|serve|probe|pair|body-check|chat|talk|chaos|watch|health|demo-trace|stt-check|mic-check|tts-check|
+capture-check|face-check|face-sheet|people].
 
 info (default): print the version, load config, and report which keys exist.
 Every command takes `--profile NAME` (anywhere on the line): the setup of one person, all from profiles/NAME/
@@ -9,6 +9,9 @@ people: the person registry, console only (docs/privacy.md): list | add NAME | c
     delete ID | restore ID | quarantine | purge ID. Asks for the registry passphrase (never stored).
 chat: the agent loop (card P0-07) with a typed console: SimBody and a scripted model by default; --as-app feeds
     the lines as APP-channel turns; --live uses the real model API (key, consent flag and spend caps required).
+talk: press the body's button, speak, release, and hear the real model's answer (brain/talk.py): needs the key and
+    [models] allow_live_calls, like chat --live; --stand-in answers free with a stand-in. Runs until Ctrl+C; prints
+    each turn's times. A press while it talks stops it.
 serve: run the protocol v0 WebSocket server (and keep the phone link up unless --no-phone-link), under the
     crash barrier (brain/obs/supervisor.py), writing events to data/logs/events-*.jsonl, the health panel
     to data/health.json and its state to data/state.json. --supervised runs it under the process launcher,
@@ -43,7 +46,12 @@ face-check: a development test before the face cards (docs/faces.md "face-check"
     from the body, faces found and matched against the digiKam seed vectors in data/faces/digikam_seed/; prints a name
     (or "unknown") and three cosine scores per face, and the best and runner-up distributions at the end. With
     --seed-check it uses no camera and measures the seeds alone. Nothing is saved, no model is called.
+face-sheet: runs the face service (docs/faces.md "The face service") on the JPEG and PNG pictures in --folder, which is
+    only read, and writes one contact sheet with the face boxes drawn on into a new folder under data/. It prints that
+    folder: the sheet shows real faces, so delete it after looking. No model call, nothing sent.
 
+A command that drives the body over the link listens only on this computer's own address: any other [network] host is
+refused with one line and exit code 2 (serve alone has --allow-remote).
 If the brain's port (config [network]) is already taken, a command that listens on it (serve, and every command
 with --body phone) prints one line and exits with code 2.
 
@@ -57,7 +65,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import ipaddress
 import logging
 import logging.handlers
 import math
@@ -70,7 +77,7 @@ from types import FrameType
 from typing import TYPE_CHECKING, Any
 
 from . import __version__, obs
-from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, key_presence, load_config
+from .config import STT_COMPUTE_TYPES, STT_DEVICES, STT_MODELS, Config, ConfigError, ProfileError, as_config, is_loopback, key_presence, load_config
 from .config import REPO_ROOT as REPO_ROOT  # re-exported for the harness and tests
 from .limits import (BODY_CHECK_WAIT_MAX_S, CAPTURE_CHECK_MAX_S, FACE_CHECK_MAX_S, FACE_MATCH_COSINE_MIN, CAPTURE_CHECK_RATE_HZ_MAX, CAPTURE_MAX_EDGE_PX_MAX,
                      CAPTURE_MAX_EDGE_PX_MIN, DEFAULT_MAX_EDGE_PX, MIC_CHECK_MAX_S, SIM_SPEECH_CHARS_PER_S, TTS_CHECK_TRIES_MAX, TTS_QUIET_WAIT_S,
@@ -167,15 +174,6 @@ def setup_logging(config: AnyConfig, name: str, verbose: bool = False) -> str:
         root.addHandler(h)
     logging.getLogger("websockets").setLevel(logging.INFO)
     return str(log_file)
-
-
-def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 async def _serve(args: argparse.Namespace, token: bytes, log: logging.Logger, rt: Any = None) -> int:
@@ -452,13 +450,10 @@ def body_check(args: argparse.Namespace, config: Config) -> int:
     return asyncio.run(_body_check(body, args.wait))
 
 
-def chat(args: argparse.Namespace, config: Config) -> int:
-    """`chat`: the agent loop (card P0-07) with a typed console; see brain/chat.py."""
-    from .body import create_body
-    from .chat import ChatOptions, run_chat
-
-    log_file = setup_logging(config, "chat")
-    for h in logging.getLogger().handlers:  # the console shows the trace and the replies; the log file gets INFO
+def _quiet_console_logging(config: Config, name: str) -> str:
+    """setup_logging for a command whose console shows a conversation: only warnings there; the log file gets INFO."""
+    log_file = setup_logging(config, name)
+    for h in logging.getLogger().handlers:
         if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
             h.setLevel(logging.WARNING)
     logging.raiseExceptions = False
@@ -466,6 +461,47 @@ def chat(args: argparse.Namespace, config: Config) -> int:
         sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]  # a TextIOWrapper on every console
     except (AttributeError, ValueError):  # swallowed: an unusual stdout keeps its own error handling
         pass
+    return log_file
+
+
+def talk(args: argparse.Namespace, config: Config) -> int:
+    """`talk [--body sim|phone] [--stand-in]`: a spoken conversation with the real model; see brain/talk.py."""
+    from .body import create_body
+    from .talk import LIVE_CALLS_OFF, run_talk
+    from .voice.segmenter import Mode, Segmenter, Settings
+    from .voice.vad import SileroVad, VadUnavailable
+
+    if not args.stand_in and not config.models.allow_live_calls:  # first of all: one line, nothing loaded or opened
+        obs.emit("startup.refused", "live model calls are not allowed", reason="live_check")
+        print(LIVE_CALLS_OFF)
+        return EXIT_REFUSED
+    log_file = _quiet_console_logging(config, "talk")
+    kind = args.body or config.body.kind
+    token = None
+    if kind == "phone":
+        token, problem = load_token(config)
+        if token is None:
+            print(problem)
+            obs.emit("startup.refused", "the link token store is not usable; not starting", reason="token_store")
+            return EXIT_REFUSED
+    else:
+        print("talk: the simulated body has no button, so nothing will be heard; use --body phone")
+    try:
+        body = create_body(kind, config, token=token)
+        seg = Segmenter(SileroVad(), Settings(mode=Mode.PUSH_TO_TALK), id_prefix="talk")
+    except (ValueError, VadUnavailable) as e:
+        print(f"talk: {e}")
+        return EXIT_REFUSED
+    print(f"log file {log_file}")
+    return asyncio.run(run_talk(config, body, seg, stand_in=args.stand_in))
+
+
+def chat(args: argparse.Namespace, config: Config) -> int:
+    """`chat`: the agent loop (card P0-07) with a typed console; see brain/chat.py."""
+    from .body import create_body
+    from .chat import ChatOptions, run_chat
+
+    log_file = _quiet_console_logging(config, "chat")
     kind = args.body or config.body.kind
     token = None
     if kind == "phone":
@@ -817,6 +853,27 @@ def capture_check(args: argparse.Namespace, config: Config) -> int:
     return asyncio.run(go())
 
 
+def face_sheet(args: argparse.Namespace, config: Config) -> int:
+    """`face-sheet --folder PATH`: the face service on a folder of pictures, one contact sheet written under data/
+    (brain/vision/facesheet.py). The pictures are only read."""
+    from .vision.facesheet import make_sheet, summary_lines
+    from .vision.faceservice import FaceServiceError
+    from .vision.opencvface import load_service
+
+    try:
+        service = load_service(config.faces.backend, data_dir(config) / "models" / "face")
+        report = make_sheet(service, Path(args.folder), data_dir(config))
+    except FaceServiceError as e:
+        print(f"face-sheet: {e}")
+        return EXIT_REFUSED
+    except OSError as e:
+        print(f"face-sheet: {e.strerror or type(e).__name__}")
+        return EXIT_REFUSED
+    for line in summary_lines(report):
+        print(line)
+    return 0
+
+
 def face_check(args: argparse.Namespace, config: Config) -> int:
     """`face-check [--body sim|phone] [--seconds N] [--rate HZ] [--threshold C] [--seed-check]`: the digiKam seed
     vectors against live stills (brain/vision/facecheck.py). Stills, crops and live vectors stay in memory; nothing
@@ -1073,6 +1130,9 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                     help=f"cosine (max rule) below which a face is unknown; default {FACE_MATCH_COSINE_MIN}")
     fc.add_argument("--seed-check", action="store_true",
                     help="no camera: how tight the seed clusters are (own mean, pairwise, cross-person, leave one out)")
+    fs = sub.add_parser("face-sheet", help="run the face service on a folder of pictures and write one contact sheet with "
+                                           "boxes under data/ (delete it after looking)")
+    fs.add_argument("--folder", required=True, help="the folder of JPEG or PNG pictures; only read")
     from .identity.console import add_parser as add_people_parser
 
     add_people_parser(sub)
@@ -1087,6 +1147,11 @@ def build_parser(config: AnyConfig) -> argparse.ArgumentParser:
                        help="the real model API: needs ANTHROPIC_API_KEY and [models] allow_live_calls = true; "
                             "capped by [caps]; prints the cost after each turn")
     ch.add_argument("--quiet", action="store_true", help="do not show the live event trace")
+    tk = sub.add_parser("talk", help="hold the body's button, speak, let go and hear the real model answer (paid; "
+                                     "until Ctrl+C)")
+    tk.add_argument("--body", choices=("sim", "phone"), default=None, help="default: config.toml [body] kind")
+    tk.add_argument("--stand-in", action="store_true",
+                    help="a stand-in answers instead of the model: no key, no network, no spend")
     sc = sub.add_parser("stt-check", help="transcribe a 16 kHz mono 16-bit WAV file with the local speech model")
     sc.add_argument("file", help=f"the WAV file (16 kHz, mono, 16-bit PCM, at most {UTTERANCE_MAX_S} s)")
     sc.add_argument("--model", choices=STT_MODELS, default=None, help="default: config.toml [stt] model")
@@ -1234,6 +1299,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return demo_trace(args, config)
     if args.cmd == "chat":
         return chat(args, config)
+    if args.cmd == "talk":
+        return talk(args, config)
     if args.cmd == "stt-check":
         return stt_check(args, config)
     if args.cmd == "mic-check":
@@ -1244,6 +1311,8 @@ def _command(args: argparse.Namespace, config: Config, argv: list[str]) -> int:
         return capture_check(args, config)
     if args.cmd == "face-check":
         return face_check(args, config)
+    if args.cmd == "face-sheet":
+        return face_sheet(args, config)
     if args.cmd == "people":
         from .identity.console import people
 

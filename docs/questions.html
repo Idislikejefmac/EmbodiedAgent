@@ -25,23 +25,61 @@
 <body>
 
 <h1>Questions for Jeff</h1>
-<p class="meta">EmbodiedAgent. Last updated 13 Dec 2026, about 16:45. Only questions that are waiting for you now are listed.
+<p class="meta">EmbodiedAgent. Last updated 23 Dec 2026, about 10:10. Only questions that are waiting for you now are listed.
 To answer, type the line shown (or your own words) in the Claude Code window.</p>
 
-<h2>Waiting for you (1)</h2>
+<h2>Waiting for you (9)</h2>
 
 <ol>
+<li><p><b>Should Claude be told its body is a phone?</b> It is now told what it can and cannot do, but not what the
+body is, because a plan rule says it cannot tell.<br>
+Recommended: leave it, so the same instructions work for another body. Type: <code>body: leave it</code>. Alternative:
+<code>body: say it is a phone</code>.</p></li>
+<li><p><b>How should picture approval work when you are away from the laptop?</b> Today you approve each exact picture
+at the laptop, so "what do you see?" cannot work from another room.<br>
+Recommended: at the laptop you allow pictures for a set number of minutes, the phone shows a "Claude can see" banner
+that any press ends, and pictures of people are still held back by default. Type: <code>looking: timed window</code>.
+Alternative: <code>looking: keep as is</code>.</p></li>
+<li><p><b>Should what is said still be kept as plain text on the laptop for 14 days?</b> You chose this on 13 Nov for
+development. Sound recordings are not allowed without encryption, but the written words are not encrypted, and Syd's
+words may be among them.<br>
+Recommended: encrypt it. Type: <code>transcripts: encrypt</code>. Alternatives: <code>transcripts: off</code>,
+<code>transcripts: 2 days</code>, <code>transcripts: keep</code>.</p></li>
+<li><p><b>May work on the Roomba sled start now?</b> The plan puts a robot after gate G10. This would allow software
+against a pretend Roomba, reading the real one's sensors, and pushing it by hand with the phone on top. Driving under
+its own power would need a separate yes from you.<br>
+Recommended: yes, on those terms. Type: <code>sled: start, no driving</code>. Alternative:
+<code>sled: after the main line</code>.</p></li>
+<li><p><b>Do you have a multimeter and a USB data cable for the ESP32?</b> The meter is for checking the Roomba's
+socket before anything is connected to it; some USB cables only charge.<br>
+Type: <code>meter and cable: yes</code>, or say which is missing.</p></li>
+<li><p><b>May ESP32 programming tools be installed on this company laptop?</b> Nothing will be installed without your
+yes.<br>Type: <code>esp32 tools: install here</code>. Alternative: <code>esp32 tools: my own computer</code>.</p></li>
+<li><p><b>What next: try the face finder on your own photos, or start enrolling faces?</b> The photo try checks that
+clear front-on faces are found (the aim is 19 of 20) before any stored face depends on the quality limits, which are
+still guesses. Enrolling (P3-03) needs you at the laptop to type a passphrase and record consent.<br>
+Update after the 23 Dec audit: a fault with very large faces in large photos should be fixed before either.<br>
+Recommended: the fix, then the photos. Type: <code>photo test first</code>. Alternative: <code>start enrolling</code>.</p></li>
 <li><p><b>Who may turn recognition back on after someone paused it?</b> Anyone may say "stop recognising me" and it
 takes effect at once (your rule). Turning it back on is laptop-only as built: since nobody's identity is proven by
 voice, letting it be resumed by speech would let anyone undo someone else's pause.<br>
 Recommended: keep it laptop-only. Type: <code>resume: laptop only</code>. Alternative:
 <code>resume: by voice too</code>.</p></li>
+<li><p><b>A second face engine (InsightFace)?</b> The plan offers it as an alternative to OpenCV's, switched off by
+default. Its models are licensed for non-commercial research only, and it is a larger install. OpenCV's engine
+already named you and Syd correctly in 10.7 ms per picture.<br>
+Recommended: skip it unless OpenCV's accuracy falls short at G5. Type: <code>insightface: skip</code>.
+Alternative: <code>insightface: install</code>.</p></li>
 </ol>
 
 <h2>Already answered</h2>
 <div class="answered">
 <table>
   <tr><th>When</th><th>Question</th><th>Your decision</th></tr>
+  <tr><td>23 Dec 2026</td><td>Commit the work since 13 December?</td><td>"commit". Committed and pushed.</td></tr>
+  <tr><td>23 Dec 2026</td><td>May the brain make paid Claude calls?</td><td>"turn live calls on". <code>allow_live_calls = true</code>; spending stays capped. Not yet tried.</td></tr>
+  <tr><td>23 Dec 2026</td><td>Build a "talk" command next?</td><td>"talk: build it, and automatically proceed to the next item as is appropriate". Paid calls, your passphrase, the open decisions and commits still wait for you.</td></tr>
+  <tr><td>23 Dec 2026, about 10:30</td><td>What hardware do you have?</td><td>Elegoo ESP32 boards (2.4 GHz Wi-Fi and Bluetooth). Roomba 650, charges and runs. From Vetco: 40-pin header strip, 400-point breadboard, 26 AWG wire, 4-channel 3.3/5 V level converter (BOB-12009), 7-pin Mini-DIN male plug, solder, adjustable soldering iron. No step-down regulator is in the list.</td></tr>
   <tr><td>13 Dec 2026, about 16:00</td><td>Which state and country do you live in?</td><td>"home: Arizona, USA". Recorded in the privacy page (P3-01). (DEC-015.)</td></tr>
   <tr><td>13 Dec 2026, about 16:00</td><td>Four rules for the list of people (P3-01)</td><td>"people rules: as recommended". Consent recorded only by you at the laptop, with the person present saying yes; deleted data restorable for 30 days, purged at the next start after that (asked first if the date jumped); anyone may pause their own recognition without proof, deleting needs the laptop; the list kept in memory and saved as one encrypted file. (DEC-001, DEC-003, DEC-004, DEC-017.)</td></tr>
   <tr><td>13 Dec 2026, about 15:55</td><td>How should the lock on stored faces work?</td><td>"face key: passphrase". A key made from a passphrase typed at the laptop when the brain first needs the list of people; never stored, never typed in chat or on the phone. (DEC-022.)</td></tr>

@@ -436,14 +436,16 @@ ANTHROPIC_KEY_NAME = "ANTHROPIC_API_KEY"
 class VendorError(Exception):
     """A model API call failed. `code` is one word (below); `status` the HTTP status when there was one;
     `retryable` says whether one more attempt may help (rate limit, overload, server error, connection);
-    `retry_after_s` is the server's hint, bounded, when it gave one. The message holds no vendor text."""
+    `retry_after_s` is the server's hint, bounded, when it gave one. `maybe_billed` is False only when the request
+    certainly never ran (see `_never_ran`): the spend guard charges every other failure. No vendor text is held."""
 
     CODES = ("rate_limited", "overloaded", "server_error", "timeout", "connection", "egress_denied", "auth",
              "bad_request", "not_found", "too_large", "malformed", "other")
 
     def __init__(self, code: str, *, status: int | None = None, retryable: bool = False,
-                 retry_after_s: float | None = None):
+                 retry_after_s: float | None = None, maybe_billed: bool = True):
         self.code = code if code in self.CODES else "other"
+        self.maybe_billed = maybe_billed
         self.status = status
         self.retryable = retryable
         self.retry_after_s = retry_after_s
@@ -466,6 +468,25 @@ def _retry_after(headers: Any) -> float | None:
     except (TypeError, ValueError, AttributeError):
         return None
     return value if 0 <= value <= 60 else None
+
+
+def _never_ran(e: BaseException) -> bool:
+    """True if a request that failed before its stream opened certainly never reached the model: refused by the egress
+    guard, no connection made, or answered with an HTTP 4xx or 529. A timeout, a lost connection or another 5xx may
+    have run (and been billed), so those are False."""
+    import anthropic
+    import httpx2
+
+    if isinstance(e, anthropic.APIStatusError):
+        return 400 <= e.status_code < 500 or e.status_code == 529
+    cur: BaseException | None = e
+    for _ in range(8):
+        if cur is None:
+            return False
+        if isinstance(cur, (EgressDenied, httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def _vendor_error(e: BaseException) -> VendorError:
@@ -533,7 +554,9 @@ class AnthropicClient:
         try:
             stream = await self._sdk.messages.create(**params, stream=True)
         except (anthropic.AnthropicError, httpx2.HTTPError, OSError, ValueError) as e:
-            raise _vendor_error(e) from None
+            failed = _vendor_error(e)
+            failed.maybe_billed = not _never_ran(e)
+            raise failed from None
         try:
             async for event in stream:
                 try:

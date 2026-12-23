@@ -25,6 +25,7 @@ Raises: ConfigError (a ValueError) with ONE message naming the file, the key and
 from __future__ import annotations
 
 import difflib
+import ipaddress
 import math
 import os
 import re
@@ -47,6 +48,7 @@ DEFAULT_ENV = REPO_ROOT / ".env"
 KNOWN_KEYS = ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "DEEPGRAM_API_KEY")
 BODY_KINDS = ("sim", "phone")
 STT_ENGINES = ("whisper-local",)
+FACE_BACKENDS = ("opencv",)  # the face service backend (card P3-02); InsightFace (research licence) is deferred until Jeff consents
 STT_MODELS = ("base.en", "small.en")  # English only (plan P2-04); the names match tools/fetch_stt_model.py
 STT_DEVICES = ("cpu", "auto", "cuda")  # "auto" tries CUDA only if a one-time self-test passes, else CPU; "cuda" insists on it (docs/stt.md)
 STT_COMPUTE_TYPES = ("int8", "float32", "int8_float16", "float16")  # the last two are GPU types; on the CPU the engine uses int8
@@ -66,6 +68,18 @@ class _Bad(Exception):
 
 
 # ---- the typed result (made only by parse_config) ----------------------------------------------------------
+
+
+LIVE_THINKING = ("on", "off")
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,8 @@ class ModelsConfig:
     offline: str = "claude-opus-5-5"
     # Jeff's consent to real, paid model calls (`chat --live`). Off by default: without it the live loop refuses.
     allow_live_calls: bool = False
+    # Whether the live conversation model may think before it answers. "on" leaves the request as the model's default.
+    live_thinking: str = "on"
 
 
 @dataclass(frozen=True)
@@ -137,6 +153,13 @@ class SttConfig:
     compute_type: str = "int8"
     cpu_threads: int = 0  # 0: let the engine choose
     model_dir: Path = Path("data/models/stt")  # parse_config makes it absolute (under the config's folder)
+
+
+@dataclass(frozen=True)
+class FacesConfig:
+    """The face service (docs/faces.md). Local only: no image leaves the laptop."""
+
+    backend: str = "opencv"
 
 
 @dataclass(frozen=True)
@@ -202,6 +225,7 @@ class Config:
     paths: PathsConfig
     logging: LoggingConfig
     stt: SttConfig
+    faces: FacesConfig
     source: str  # where it came from (a file path), for messages
     base: Path  # the folder relative paths were resolved under
     profile: Profile = field(default_factory=Profile)  # whose setup this is (the default profile is Jeff's)
@@ -298,7 +322,7 @@ SCHEMA: dict[str, dict[str, object]] = {
     "network": {"host": _text(CONFIG_TEXT_MAX_CHARS), "port": _whole(PORT_MIN, PORT_MAX)},
     "body": {"kind": _choice(BODY_KINDS), "sim": {"image_dir": _path_text, "audio_dir": _path_text}},
     "models": {**{k: _text(MODEL_NAME_MAX_CHARS) for k in ("live_conversation", "careful_looking", "offline")},
-               "allow_live_calls": _flag},
+               "allow_live_calls": _flag, "live_thinking": _choice(LIVE_THINKING)},
     "caps": {"session_usd": _money, "daily_usd": _money, "hard_stop_usd": _money,
              "requests_per_hour": _whole(1, LLM_REQUESTS_PER_HOUR_MAX), "max_tokens": _whole(1, OUTPUT_TOKENS_SANITY_MAX)},
     "egress": {"allowed_hosts": _hosts},
@@ -308,6 +332,7 @@ SCHEMA: dict[str, dict[str, object]] = {
     "stt": {"engine": _choice(STT_ENGINES), "model": _choice(STT_MODELS), "device": _choice(STT_DEVICES),
             "compute_type": _choice(STT_COMPUTE_TYPES), "cpu_threads": _whole(0, STT_CPU_THREADS_MAX),
             "model_dir": _path_text},
+    "faces": {"backend": _choice(FACE_BACKENDS)},
 }
 
 
@@ -438,7 +463,8 @@ def parse_config(raw: Mapping[str, object], *, source: str = "config", base: Pat
                         SimBodyConfig(folder(("body", "sim", "image_dir")), folder(("body", "sim", "audio_dir")))),
         models=ModelsConfig(get(("models", "live_conversation"), m.live_conversation),
                             get(("models", "careful_looking"), m.careful_looking), get(("models", "offline"), m.offline),
-                            get(("models", "allow_live_calls"), m.allow_live_calls)),
+                            get(("models", "allow_live_calls"), m.allow_live_calls),
+                            get(("models", "live_thinking"), m.live_thinking)),
         caps=CapsConfig(get(("caps", "session_usd"), d.session_usd), get(("caps", "daily_usd"), d.daily_usd),
                         get(("caps", "hard_stop_usd"), d.hard_stop_usd),
                         get(("caps", "requests_per_hour"), d.requests_per_hour), get(("caps", "max_tokens"), d.max_tokens)),
@@ -452,6 +478,7 @@ def parse_config(raw: Mapping[str, object], *, source: str = "config", base: Pat
                       get(("stt", "cpu_threads"), st.cpu_threads),
                       _confine_models(str(get(("stt", "model_dir"), str(st.model_dir).replace("\\", "/"))),
                                       "[stt] model_dir", source, root)),
+        faces=FacesConfig(get(("faces", "backend"), FacesConfig.backend)),
         source=source, base=root, profile=profile or Profile())
 
 

@@ -57,7 +57,7 @@ from ..body.streams import BodyStream
 from ..body.types import IDENTIFIER, BodyEvent
 from ..limits import (TTS_BODY_QUEUE_MAX, TTS_EARLY_EVENT_KEEP_S, TTS_EARLY_EVENTS_KEPT, TTS_EST_S_PER_CHAR,
                       TTS_EST_SLACK_S, TTS_FIRST_AUDIO_TARGET_MS, TTS_GAP_TARGET_MS, TTS_GONE_KEPT, TTS_MERGE_MAX_CHARS,
-                      TTS_SENTENCE_MAX_CHARS, TTS_SILENCE_TARGET_MS, UTTERANCE_ID_MAX_CHARS)
+                      TTS_RECENT_REPLIES_KEPT, TTS_SENTENCE_MAX_CHARS, TTS_SILENCE_TARGET_MS, UTTERANCE_ID_MAX_CHARS)
 from ..transport.protocol import now_us
 
 log = logging.getLogger("brain.voice.tts")
@@ -298,6 +298,14 @@ class SentenceSplitter:
 # ---- the engine interface --------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Heard:
+    """What the person has heard of one reply so far. `complete`: nothing of it is still playing or waiting."""
+
+    text: str
+    complete: bool
+
+
 class TtsEngine(ABC):
     """A voice for streamed replies. One reply at a time: `start`, any number of `feed_text` (and `flush` before
     a pause such as a tool call), then `finish`, or `cancel` at any moment. `feed_text` and `flush` never block
@@ -341,6 +349,10 @@ class TtsEngine(ABC):
         """True while something may still be queued or playing (an engine that cannot tell says True)."""
         return True
 
+    def heard(self, reply_id: str) -> Heard | None:
+        """The sentences of a recent reply spoken so far, the one being spoken included; None if not known."""
+        return None
+
     async def aclose(self) -> None:
         return None
 
@@ -357,6 +369,7 @@ class _Reply:
     said: int = 0  # accepted by the body
     failed: int = 0
     open: int = 0  # on the body, not yet finished
+    first_audio_us: int | None = None  # when the body started its first sentence (brain clock)
     first_audio_ms: float | None = None
     max_gap_ms: float | None = None  # between sentences that were already waiting on the body
     max_wait_ms: float | None = None  # between sentences where the body waited for the next one's text
@@ -369,6 +382,7 @@ class _Reply:
     late_starts: int = 0  # sentences that started playing after the cancel: a cancel that did not work
     text_done: bool = False
     reported: bool = False
+    parts: list[_Sent] = field(default_factory=list)  # what the body accepted, in order
 
 
 @dataclass
@@ -380,6 +394,10 @@ class _Sent:
     sent_us: int
     expected_end_us: int
     started_us: int | None = None
+    sentences: tuple[str, ...] = ()
+    est_start_us: int = 0
+    ended_us: int | None = None
+    outcome: str | None = None  # of its `playback_finished`; None: none came
 
 
 @dataclass
@@ -408,18 +426,24 @@ class SentenceSpeech(TtsEngine):
     be said); `body` is used for the playback events and `stop`. `on_line`, if set, gets one human-readable line
     per measurement (mic-check --reply and tts-check print them). `on_cancel`, if set, is called with the cancel's
     time once the body has acknowledged the stop (a SpeakingGate's `note_cancel`: sentences dropped on the body never
-    report, so the gate would otherwise hold them to their estimates)."""
+    report, so the gate would otherwise hold them to their estimates). `on_reply_end`, if set, is called once per reply
+    when its speech has ended, with the reply id, when its first sentence was ready and when its first audio started
+    (brain clock; None if that never happened or was not reported)."""
 
     def __init__(self, body: Body, say: Say | None = None, *, on_line: Callable[[str], None] | None = None,
                  max_chars: int = TTS_SENTENCE_MAX_CHARS, queue_max: int = TTS_BODY_QUEUE_MAX,
-                 on_cancel: Callable[[int], None] | None = None):
+                 on_cancel: Callable[[int], None] | None = None,
+                 on_reply_end: Callable[[str, int | None, int | None], None] | None = None):
         self.body = body
         self.say: Say = say or body_say(body)
         self.on_line = on_line
         self.on_cancel = on_cancel
+        self.on_reply_end = on_reply_end
         self.queue_max = queue_max
         self._splitter = SentenceSplitter(max_chars)
         self._reply: _Reply | None = None
+        self._recent: deque[_Reply] = deque(maxlen=TTS_RECENT_REPLIES_KEPT)
+        self._sending: _Reply | None = None  # the reply whose sentence is on its way to the body right now
         self._pending: deque[_Queued] = deque()
         self._open: dict[str, _Sent] = {}
         self._wake = asyncio.Event()
@@ -466,6 +490,7 @@ class SentenceSpeech(TtsEngine):
         self._in_code = False
         self._expire()
         self._reply = _Reply(str(reply_id)[:UTTERANCE_ID_MAX_CHARS], now_us())
+        self._recent.append(self._reply)
         self._ensure_watcher()
 
     def feed_text(self, text: str) -> None:
@@ -558,6 +583,35 @@ class SentenceSpeech(TtsEngine):
             self._maybe_report(r)
         return stop_ms
 
+    def heard(self, reply_id: str) -> Heard | None:
+        """See TtsEngine.heard. Call it before `cancel`. A sentence counts once the body reported its start (for a body
+        that reports nothing: once its estimated start has passed). Of sentences joined into one request, those not yet
+        reached at TTS_EST_S_PER_CHAR, a slow pace, are left out, so this errs towards less than was heard."""
+        self._expire()
+        r = next((x for x in reversed(self._recent) if x.reply_id == reply_id), None)
+        if r is None:
+            return None
+        t = now_us()
+        said = [text for s in r.parts for text in self._heard_of(s, t)]
+        live = not r.text_done or r.open > 0 or self._sending is r or any(q.reply is r for q in self._pending)
+        return Heard(" ".join(said), not live and r.cancelled_us is None)
+
+    def _heard_of(self, s: _Sent, t: int) -> list[str]:
+        if s.outcome == "done":
+            return list(s.sentences)
+        start = s.started_us if s.started_us is not None else None if self.reports_playback else s.est_start_us
+        if start is None:
+            return []
+        elapsed_us = (t if s.ended_us is None else min(t, s.ended_us)) - start
+        out: list[str] = []
+        before = 0  # characters before this sentence
+        for text in s.sentences:
+            if before * TTS_EST_S_PER_CHAR * 1e6 > elapsed_us:
+                break
+            out.append(text)
+            before += len(text) + 1
+        return out
+
     async def aclose(self) -> None:
         for task in (self._sender, self._watcher):
             if task is not None and not task.done():
@@ -622,14 +676,20 @@ class SentenceSpeech(TtsEngine):
             if not self._pending:
                 continue
             item = self._pending.popleft()
+            sentences = [item.text]
             text = item.text
             while self._pending and self._pending[0].reply is item.reply and \
                     len(text) + 1 + len(self._pending[0].text) <= TTS_MERGE_MAX_CHARS:
-                text += " " + self._pending.popleft().text
-            with obs.correlate(turn=item.reply.reply_id):
-                await self._send(item, text)
+                sentences.append(self._pending.popleft().text)
+                text += " " + sentences[-1]
+            self._sending = item.reply
+            try:
+                with obs.correlate(turn=item.reply.reply_id):
+                    await self._send(item, text, tuple(sentences))
+            finally:
+                self._sending = None
 
-    async def _send(self, item: _Queued, text: str) -> None:
+    async def _send(self, item: _Queued, text: str, sentences: tuple[str, ...]) -> None:
         r = item.reply
         index = r.sentences
         r.sentences += 1
@@ -654,7 +714,9 @@ class SentenceSpeech(TtsEngine):
         start_est = max(t_send, self._last_expected_end_us)
         expected = start_est + int((TTS_EST_SLACK_S + TTS_EST_S_PER_CHAR * len(text)) * 1e6)
         self._last_expected_end_us = expected
-        sent = self._open[uid] = _Sent(uid, r, index, len(text), t_send, expected)
+        sent = self._open[uid] = _Sent(uid, r, index, len(text), t_send, expected, sentences=sentences,
+                                            est_start_us=start_est)
+        r.parts.append(sent)
         r.open += 1
         obs.emit("speech.sentence", "a sentence went to the body", reply_id=r.reply_id, utterance_id=uid,
                  index=index, chars=len(text), cut=item.cut, ready_ms=_ms(r.started_us, item.ready_us),
@@ -782,6 +844,7 @@ class SentenceSpeech(TtsEngine):
             s.started_us = t
             fields: dict[str, Any] = {"send_to_start_ms": _ms(s.sent_us, t)}
             if s.index == 0 and r.first_ready_us is not None:
+                r.first_audio_us = t
                 r.first_audio_ms = _ms(r.first_ready_us, t)
                 fields["first_audio_ms"] = r.first_audio_ms
                 self._line(f"{r.reply_id}: first audio {r.first_audio_ms:.0f} ms after the first sentence was "
@@ -802,6 +865,7 @@ class SentenceSpeech(TtsEngine):
         outcome = ev.data.get("outcome")
         outcome = outcome if isinstance(outcome, str) and outcome in OUTCOMES else "unknown"
         r.last_finished_us = max(t, r.last_finished_us or 0)
+        s.ended_us, s.outcome = t, outcome
         done: dict[str, Any] = {"outcome": outcome}
         if s.started_us is not None:
             done["played_ms"] = _ms(s.started_us, t)
@@ -835,6 +899,11 @@ class SentenceSpeech(TtsEngine):
                        f"{_show(r.first_audio_ms)}, longest gap {_show(r.max_gap_ms)}"
                        + (f", silent {_show(r.silence_ms)} after cancel" if r.cancelled_us is not None else "")
                        + (f"; {r.unconfirmed} never reported finished" if r.unconfirmed else ""))
+        if self.on_reply_end is not None:
+            try:
+                self.on_reply_end(r.reply_id, r.first_ready_us, r.first_audio_us)
+            except Exception as e:  # broad-except: a listener must never break speech
+                log.info("on_reply_end failed (%s)", type(e).__name__)
         self.replies.append(r)
         del self.replies[:-20]
 
@@ -850,5 +919,5 @@ def _show(ms: float | None) -> str:
     return "not measured" if ms is None else f"{ms:.0f} ms"
 
 
-__all__ = ["OUTCOMES", "PLAYBACK_FINISHED", "PLAYBACK_STARTED", "SentenceSpeech", "SentenceSplitter", "TtsEngine",
+__all__ = ["Heard", "OUTCOMES", "PLAYBACK_FINISHED", "PLAYBACK_STARTED", "SentenceSpeech", "SentenceSplitter", "TtsEngine",
            "body_say", "speakable"]

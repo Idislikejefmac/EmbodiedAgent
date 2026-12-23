@@ -34,6 +34,9 @@ log = logging.getLogger("brain.agent.model")
 
 TOOL_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}(?!\n)$")
 STOP_REASONS = frozenset({"end_turn", "tool_use", "max_tokens", "stop_sequence", "refusal", "pause_turn"})
+# Models that accept thinking {"type": "disabled"} at the effort levels used here (vendor page "Thinking configuration",
+# read 23 Dec 2026). The others answer it with HTTP 400, Sonnet 5.5 (careful looking) among them.
+THINKING_OFF_MODELS = frozenset({"claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5"})
 USAGE_MAX = 10**9  # a usage number above this is not believable
 KEPT_BLOCKS = ("text", "tool_use", "thinking", "redacted_thinking")
 
@@ -74,6 +77,7 @@ class ModelRequest:
     tools: tuple[dict[str, Any], ...]
     messages: tuple[dict[str, Any], ...]
     effort: str | None = None
+    thinking: bool = True  # False: ask the model not to think (only THINKING_OFF_MODELS accept that)
 
 
 @dataclass(frozen=True)
@@ -93,14 +97,16 @@ class ModelReply:
 
 class ModelFailure(Exception):
     """A model call did not give a usable reply. `code` is one word; `usage` is what was billed as far as
-    known (a stream cut short still bills its input). No vendor text is carried."""
+    known (a stream cut short still bills its input). `maybe_billed` is False only when the request certainly never
+    ran; for every other failure the spend guard charges the reserved worst case. No vendor text is carried."""
 
     def __init__(self, code: str, *, retryable: bool = False, usage: Usage | None = None,
-                 retry_after_s: float | None = None, status: int | None = None):
+                 retry_after_s: float | None = None, status: int | None = None, maybe_billed: bool = True):
         super().__init__(f"model call failed: {code}")
         self.code = code
         self.retryable = retryable
         self.usage = usage
+        self.maybe_billed = maybe_billed
         self.retry_after_s = retry_after_s
         self.status = status
 
@@ -344,10 +350,11 @@ class _Accumulator:
 
 
 async def _read_stream(events: AsyncIterator[dict[str, Any]], on_text: TextSink | None = None,
-                      idle_s: float = MODEL_STREAM_IDLE_S) -> ModelReply:
+                      idle_s: float = MODEL_STREAM_IDLE_S, acc: _Accumulator | None = None) -> ModelReply:
     """Turn a stream of event dicts into a checked ModelReply (raises ModelFailure). A stream that is silent
-    for `idle_s` seconds is abandoned as `stalled`."""
-    acc = _Accumulator(on_text)
+    for `idle_s` seconds is abandoned as `stalled`. `acc`: the caller's own accumulator, to read the usage from if
+    the stream itself raises."""
+    acc = _Accumulator(on_text) if acc is None else acc
     iterator = aiter(events)
     try:
         while True:
@@ -388,15 +395,20 @@ class AnthropicModel:
             params["tools"] = list(request.tools)
         if request.effort:
             params["output_config"] = {"effort": request.effort}
+        if not request.thinking:  # left out otherwise: the model's own default (adaptive on Haiku 5.5)
+            params["thinking"] = {"type": "disabled"}
         return params
 
     async def complete(self, request: ModelRequest, on_text: TextSink | None = None) -> ModelReply:
         from ..egress import VendorError
 
+        acc = _Accumulator(on_text)
         try:
-            return await _read_stream(self._client.stream_events(self.params(request)), on_text)
+            return await _read_stream(self._client.stream_events(self.params(request)), acc=acc)
         except VendorError as e:
-            raise ModelFailure(e.code, retryable=e.retryable, retry_after_s=e.retry_after_s, status=e.status) from None
+            raise ModelFailure(e.code, retryable=e.retryable, retry_after_s=e.retry_after_s, status=e.status,
+                               usage=acc.usage_so_far() if acc.started else None,
+                               maybe_billed=e.maybe_billed) from None
 
     async def list_models(self) -> list[str]:
         from ..egress import VendorError
@@ -419,5 +431,5 @@ def describe_failure(e: ModelFailure) -> dict[str, Any]:
     return obs_fields
 
 
-__all__ = ["AnthropicModel", "ModelClient", "ModelFailure", "ModelReply", "ModelRequest", "ToolCall", "Usage",
-           "describe_failure"]
+__all__ = ["THINKING_OFF_MODELS", "AnthropicModel", "ModelClient", "ModelFailure", "ModelReply", "ModelRequest",
+           "ToolCall", "Usage", "describe_failure"]

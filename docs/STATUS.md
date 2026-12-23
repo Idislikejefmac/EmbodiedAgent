@@ -136,6 +136,39 @@ Update it whenever a session ends with the state changed.
   yet: Jeff sets the passphrase on the first `people add`. Next: P3-02 (face service), then P3-03 (enrol from digiKam
   and the camera).
 
+- **13 Dec, about 19:40: P3-02 (face service) is built, uncommitted** (Sonnet subagent, on Jeff's "hand P3-02 to a
+  subagent after 19:01"). `brain/vision/faceservice.py` (`FaceBackend`, `load_service`, `analyse`: box, landmarks,
+  quality, status ok / too_small / low_quality / error, embedding only when ok), `opencvface.py` (YuNet + SFace,
+  alignCrop as face-check), `python -m brain face-sheet --folder PATH` (contact sheet into a new `data/face_sheet_<time>/`,
+  for Jeff to delete after looking; never run on real photos yet). 10.7 ms per 640x480 image. Minimum face width 60 px;
+  quality floors provisional. `[faces] backend` accepts only "opencv". Deferred: InsightFace (research licence; needs
+  Jeff), the 20-photo acceptance (needs Jeff's photos through `face-sheet`), the larger-still request (P1-02).
+  Checks: full pytest 3,427 passed, 1 failed (`test_config_gate` did not know `[faces]`; fixed, that file and the new
+  tests rerun green, full run not repeated); mypy clean (102 files); quick chaos PASS. No independent review yet.
+
+- **23 Dec: Roomba sled proposed; code and design audited, then checked by Fable (uncommitted).** Jeff: "I have a
+  Roomba 650 and the hardware required to enable the ESP32 to control the device's features and function as a sled
+  for the phone." No sled card or go-ahead yet; questions in `questions.html`. Read
+  [`audits/2026-12-23-review.md`](audits/2026-12-23-review.md) first (verdicts and priority), then `-design.md` and
+  `-code.md`. Cheap fixes due: YuNet misses or misplaces faces of about 600 px and up (before real photos or P3-03),
+  blur check accepts noisy blurred faces (before enrolment), `delete_person_data` open to the app channel, failed
+  model calls counted as $0 (before paid calls). Before any motion: link `stop` can say "stopped" with nothing sent,
+  no local stop word, one body per link, no motion in the interface (settle before G2). Full pytest 23 Dec: 3,427
+  passed, 1 failed (`test_tts_audit` cancel timing, -0.5 ms; passed 5 of 5 alone), mypy clean, quick chaos PASS.
+  Jeff then: the Roomba "isn't the most important thing" now, and asked for a Fable audit for fitness of use:
+  [`audits/2026-12-23-fitness.md`](audits/2026-12-23-fitness.md) (main finding: no command joins voice to the real
+  Claude; recommended next: a `talk` command).
+- **23 Dec: `talk` and the follow-ups are built; committed and pushed with P3-02 and the audits** (Jeff: "commit").
+  **Paid calls are on** (Jeff: "turn live calls on"); a key is present; no paid call made yet. Built (Jeff: "talk: build it, and automatically proceed to
+  the next item as is appropriate"). `python -m brain talk --body phone [--stand-in]`; `.\start-companion.ps1`
+  (free unless `-Live`); reply timing; `[models] live_thinking`; failed or interrupted calls charged to the caps;
+  interrupted turns kept; finished turns drop thinking; prompt v1 with a clock line and optional
+  `data/household.txt` (sent to Anthropic); large-face and blur fixes (blur floor 35, provisional);
+  `delete_person_data` console only; loopback check. Reviewed by Fable
+  ([`audits/2026-12-23-talk-review.md`](audits/2026-12-23-talk-review.md)), findings fixed except L4 (before P1-02),
+  L5, L7. Full pytest 3,575 passed, 0 failed; mypy clean; quick chaos PASS (44 s). **Not tried on the phone or with
+  the real model.** Next needs Jeff: a free phone try, then the paid test, then photos (`face-sheet`) before P3-03.
+
 ## Next, in order
 
 1. Voice: P2-05 and P2-07 steps 1 to 4 built and passed on the phone (13 Dec). The P2-04 "Syd" check is owed. P2-07 steps 5 to 8 wait for P2-06.
@@ -164,6 +197,7 @@ Update it whenever a session ends with the state changed.
 | Profiles | Built | [`profiles.md`](profiles.md) |
 | P1-01 camera stills (Camera screen, capture_image, media gate, `capture-check`) | Built 13 Dec; accepted on the phone 13 Dec (back and front camera) | [`../protocol/v0.md`](../protocol/v0.md) section 4.6 |
 | P3-01 person registry, consent, encrypted store | Built 13 Dec, reviewed and fixed; uncommitted | [`privacy.md`](privacy.md) |
+| P3-02 face service (YuNet + SFace, quality, `face-sheet`) | Built 13 Dec; uncommitted; 20-photo acceptance owed | [`faces.md`](faces.md) |
 | P2-02 microphone over the link | Built 6 Dec; owed items in "Now" | [`../protocol/v0.md`](../protocol/v0.md) section 4.7 |
 | P2-03 segmenter (Silero VAD on onnxruntime, push-to-talk and hands-free) | Built 6 Dec; G3 GO 6 Dec | [`vad.md`](vad.md), [`gates/G3.md`](gates/G3.md) |
 | P2-05 text to speech, sentence streaming, cancel (with P2-01's stop and playback events) | Built 6 Dec; passed on the phone 13 Dec | [`tts.md`](tts.md) |

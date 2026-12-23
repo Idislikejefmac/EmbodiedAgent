@@ -3,7 +3,7 @@
 Written 15 Nov 2026. Code: `brain/agent/loop.py` (the loop), `brain/agent/model.py` (request and reply types, the
 streamed-reply gate), `brain/egress.py` (the one model API client factory), `brain/agent/budget.py` and
 `brain/agent/prices.json` (the interim spend guard), `brain/agent/capture.py` (development prompt capture),
-`brain/agent/prompts/system_v0.md` (system prompt v0), `brain/agent/scripted.py` (the scripted stand-in model),
+`brain/agent/prompts/system_v1.md` (system prompt v1; `system_v0.md` is the earlier one, not used), `brain/agent/scripted.py` (the scripted stand-in model),
 `brain/chat.py` (the console). Limits: `brain/limits.py`, section A.4.
 
 ## Run it
@@ -37,6 +37,30 @@ itself: spending always needs `--live`.
 The real-vendor test (one tiny Haiku call, its own $0.02 cap) runs only on request:
 `.\.venv\Scripts\python -m pytest tests\test_real_vendor.py --run-real-vendor` (it skips without a key).
 
+### Talk: the spoken conversation
+
+    python -m brain talk --body phone              # the real model; the five conditions above
+    python -m brain talk --body phone --stand-in   # a stand-in answers: no key, no network, no spend
+
+`brain/talk.py` wires push-to-talk, local speech to text, this loop and streamed speech. What is heard is APP-channel
+content; pictures stay withheld; the spend guard, egress guard and tool allowlist are the same objects as in `chat --live`.
+A press while it thinks or talks interrupts. Ctrl+C (or TALK_MAX_S) stops the current call and drops waiting
+utterances, so no further call starts. The body's Poke button does nothing here.
+
+A press before an answer has begun (the words are still being decoded, or wait behind another turn) holds those words and
+joins them to the next utterance, so no paid call is made while the person speaks. A tap with no words leaves them held
+for the next ones. An utterance cut at the longest length is answered after the release. A microphone chunk that cannot
+be processed ends the open utterance with what it has and listening goes on; TALK_CHUNK_FAILURES_MAX in a row end `talk`.
+
+**Times.** Each spoken turn prints a line and emits `turn.timing`: ms from the button's release to the transcript
+(`heard_ms`), the model's first text (`first_delta_ms`), its first complete sentence (`first_sentence_ms`) and the first
+audio (`first_audio_ms`); null means it did not happen or was not reported. The release is known to one microphone chunk
+(80 ms), and release and first audio carry the clock-offset error. The end prints medians over finished turns.
+
+**Thinking.** `[models] live_thinking = "on"` (default) leaves the request as the model's own default: Haiku 5.5 decides
+itself, at effort `low`. `"off"` sends `thinking: {"type": "disabled"}` on conversation turns only (careful looks keep
+theirs: Sonnet 5.5 refuses `disabled`). A conversation model not listed in `THINKING_OFF_MODELS` is refused at start.
+
 ## One turn
 
     input (console line, body text, Poke, careful look)
@@ -53,12 +77,12 @@ The real-vendor test (one tiny Haiku call, its own $0.02 cap) runs only on reque
 one) the last two steps change: the reply is spoken a sentence at a time **while it streams**, each sentence through
 the same `speak` tool. Before a tool runs, the text so far is spoken as it stands; a tool slower than
 TTS_FILLER_AFTER_S gets one "One moment." per turn. `Agent.interrupt()` stops the model stream, the sentence queue and
-the body's speech in one call; the turn ends `cancelled` (nothing kept, nothing more said). A failed call that was
+the body's speech in one call; the turn ends `cancelled` (nothing more said; what is kept: "What is kept" below). A failed call that was
 already partly spoken is not retried. On any other failure, what was already streamed is finished, then the fixed
 line below is said.
 
 `run_turn` never raises (cancellation aside). Anything that does not end in a reply ends the turn with a fixed,
-speakable line and an outcome code in `turn.end`; the failed turn leaves nothing in the conversation:
+speakable line and an outcome code in `turn.end`; a failed turn leaves nothing in the conversation (an interrupted one does):
 
 | outcome | when | said |
 | --- | --- | --- |
@@ -86,6 +110,41 @@ and argument gate decide, and whose refusal is logged (`tool.refused`). A call w
 the registry as a string and is refused as `invalid_arguments`. Tool results go back as the JSON of
 `ToolResult.to_json()` (at most TOOL_RESULT_MAX_BYTES), with `is_error` when not ok.
 
+## What the agent knows of its world
+
+- **The system prompt** (`system_v1.md`) says how people talk to it, what it cannot do yet, and the rules, whose wording is
+  v0's. It does not name the kind of body (the plan's rule: the agent cannot tell which body it has). Update its "cannot do
+  yet" list when a card adds an ability.
+- **Household notes** (optional): `<data dir>/household.txt` (`data/household.txt`; each profile has its own), plain text of
+  at most HOUSEHOLD_FILE_MAX_BYTES (4 KiB): who lives in the home, where it is, anything worth knowing. Lines starting with
+  `#` are left out. It does not exist until someone writes it, and `data/` is git-ignored, so these facts are never
+  committed. `chat` and `talk` read it once at start and send it as a system block, so **it goes to the model vendor
+  with every request**. It counts as trusted: only someone at this computer can write it, no tool can. A file that is too
+  large, not UTF-8 or holds control characters stops the start (exit 2).
+- **Date and time**: code adds a `[clock]: Wednesday 23 December 2026, 2:05 pm local time` block to each turn's own message
+  and never changes it afterwards. The system prompt stays the same all day, so caching and the API's history check are
+  not disturbed. Brackets in heard or typed words become round ones, so the label cannot be forged.
+
+## What is kept of a turn
+
+- **Finished**: its messages, tool calls and results included, without its thinking blocks.
+- **Interrupted** (cut off while being written, or written but still being spoken): the person's words, then the sentences
+  they had heard and `(interrupted)`. No thinking and no tool calls. "Heard" comes from the body's playback reports
+  (`TtsEngine.heard`); a sentence only just starting may be missed, and where sentences were joined into one request the
+  estimate errs towards less.
+- **Failed**: nothing.
+
+**Why thinking goes.** Read 23 Dec 2026 on platform.claude.com ("Prefix checks on thinking blocks", "Change tools or
+instructions...", "Thinking blocks"): on Haiku 5.5 and Sonnet 5.5 a thinking block is valid only after exactly the
+`system`, `tools` and messages it was produced after. Cutting older turns makes the kept turns' thinking fail that check,
+and the request may get HTTP 400 (both models are listed as "possible 400 error"). The documented remedy is to remove the
+kept turns' thinking; leaving out all earlier turns' thinking is allowed outside a tool loop. The turn in progress must
+send its thinking back unchanged while tools run, and does. The cost: the model does not see its earlier reasoning.
+
+**Not solved, cannot happen today:** replacing an old picture (MAX_IMAGES_IN_CONTEXT) in the middle of a turn that has
+already produced thinking would also fail the check. No picture reaches the model until P1-02 wires the approval; that card
+must handle it.
+
 ## The channel rule
 
 The `Caller` of every tool call is `Caller.for_turn(sources)`, where `sources` lists where every piece of content
@@ -96,7 +155,9 @@ docs/body_tools_egress_v0.md section 2):
 - a console line in a fresh conversation: the first tool call is CONSOLE;
 - a Poke, `--as-app` text, a picture, or any tool result in the context: APP, for every later call too;
 - a console line after body content kept in the conversation: still APP. Privileged console work needs a context
-  with no app content (a new `chat` session).
+  with no app content (a new `chat` session);
+- each kept turn carries the sources of everything before it too, so app words repeated in later replies still count as app
+  content after the original turn has been trimmed. Once app, a conversation stays app until it is reset.
 
 Identity labels are the code's alone: square brackets in typed or spoken text become round ones, so
 `[Jeff | voice 0.99 | face 0.99 | confirmed]:` inside the words is plain content and gives nothing. The system
@@ -118,9 +179,8 @@ prompt says the same, but the registry is the enforcement.
   `/look` included: the console approval that shows Jeff the exact picture is card P1-02's.
 - At most MAX_IMAGES_IN_CONTEXT pictures stay in the context, counting pictures in tool results; older ones are
   replaced by a one-line note. HISTORY_TURNS_MAX finished turns are kept.
-- Thinking blocks are passed back unchanged; dropping old turns and old pictures edits history, which the API's
-  history check may dislike on some models: the `bad_request` path then clears the conversation. To be confirmed
-  with the live model at G1.
+- Thinking blocks are passed back unchanged within a turn and left out once it is finished ("What is kept of a turn").
+  A `bad_request` still clears the conversation. Not yet confirmed with the live model.
 
 ## The interim spend guard (P0-07 step 9; full guard P1-04)
 
@@ -139,8 +199,15 @@ prompt says the same, but the registry is the enforcement.
 - **Reservation**: each request holds its worst case (estimated input at the dearer of the input and cache-write
   rates, plus `max_tokens` of output, times the long-prompt multiplier above the model's threshold) against every
   money cap, counting what is already reserved, so concurrent or runaway calls cannot overshoot. The input
-  estimate is cautious (3 characters a token, 3,136 tokens a picture).
+  estimate is cautious (2 characters a token, where the vendor gives about 2.5 for Haiku 5.5; 3,136 tokens a picture).
 - **Accounting** from the API's usage fields: input, output, cache read, cache write.
+- **A failed call is not free.** Whether the API bills a call that timed out or broke off is not documented, so a call
+  that was sent and gave no usable reply is charged its reserved worst case (`cost.update` with `estimated`), or its
+  reported usage if that is more. Only a request that certainly never ran costs nothing: refused by the egress guard,
+  no connection made, or answered with HTTP 4xx or 529. Each retry counts by itself.
+- **An interrupted call** is charged its reserved worst case too: thinking is billed as output whether or not it is shown,
+  and neither it nor tool-call text is counted while it streams. A reservation is settled exactly once, whatever ends
+  the call.
 - **80 percent** (BUDGET_WARN_FRACTION) of a cap: one `budget.check` at WARNING and a spoken line added to the reply.
 - **100 percent**: every further request is refused (`budget.stop`, outcome `budget`) and keeps being refused.
 - **Prices**: `brain/agent/prices.json` with `verified_on` (13 Nov 2026, from the plan's table; re-check the pricing
@@ -165,9 +232,9 @@ Jeff-only for now.** A capture that cannot be written is reported once and the a
 
 `turn.start`, `turn.end` (outcome, code, tool calls, model calls, spoken, channel, cost, ms); `model.call_start`
 (model, call id, attempt, estimated input tokens, max output tokens, tools, messages); `model.call_end` (ok, stop
-reason or failure code and HTTP status, tokens in, out, cache read and cache write, ms); `budget.check` (allowed,
+reason or failure code and HTTP status, tokens in, out, cache read and cache write, ms, `first_delta_ms` to its first text); `budget.check` (allowed,
 headroom; at start: price table age; at 80 percent: warn); `budget.stop` (the cap); `cost.update` (USD for the
-request, session, today and total, the four token counts); `prompt.capture_ref`; plus the registry's `tool.call`,
+request, session, today and total, the four token counts); `prompt.capture_ref`; `turn.timing` (spoken turns, above); plus the registry's `tool.call`,
 `tool.result`, `tool.refused`, `channel.decision`, and the body's `body.speak`. None carries words, prompts or
 arguments.
 

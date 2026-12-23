@@ -43,13 +43,12 @@ from ..limits import (FACE_CHECK_MAX_FACES, FACE_DETECT_SCORE_MIN, FACE_MIN_SIZE
                       FACE_SEED_PEOPLE_MAX, FACE_SEED_VECTORS_MAX)
 from ..voice.modelstore import is_link
 from .capturecheck import percentile
+from .opencvface import YUNET_NMS, YUNET_TOP_K, detect_rows  # one detector path for the service and face-check
 from .facemodel import DETECTOR_FILE, EMBEDDING_LENGTH, RECOGNIZER_FILE, verify_folder
 
 MANIFEST = "manifest.json"
 TOP_K = 5  # the "top5" rule
 NORM_MIN, NORM_MAX = 0.99, 1.01  # a seed vector must be about unit length (as the extractor checked)
-YUNET_NMS = 0.3  # YuNet's non-maximum suppression threshold (the OpenCV Zoo default)
-YUNET_TOP_K = 5000  # candidates YuNet keeps before suppression (the OpenCV Zoo default)
 PROGRESS_EVERY_S = 10.0
 RULES = ("max", "mean", "top5")
 _SEED_FILE_RE = re.compile(r"^[a-z0-9_]{1,100}\.json$")
@@ -235,11 +234,9 @@ class OpenCvEngine:
         if img is None:
             raise FaceCheckError("the still could not be decoded")
         try:
-            h, w = img.shape[:2]
-            self._det.setInputSize((w, h))
-            _, rows = self._det.detect(img)
+            rows = detect_rows(cv2, self._det, img)
             detect_ms = (time.perf_counter() - t0) * 1000
-            rows = [] if rows is None else sorted(rows, key=lambda r: float(r[14]), reverse=True)
+            rows = sorted(rows, key=lambda r: float(r[14]), reverse=True)
             faces: list[Face] = []
             embed_ms: list[float] = []
             for row in rows[:FACE_CHECK_MAX_FACES]:

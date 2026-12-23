@@ -515,7 +515,7 @@ def test_interrupt_stops_the_model_stream_the_queue_and_the_body_together() -> N
         r = await turn
         assert r.outcome == "cancelled" and r.code == "interrupted"
         assert body.stops[-1] == (False, True)
-        assert agent.history_turns == 0  # nothing of the interrupted turn is kept (T-P2-05-017)
+        assert agent.history_turns == 1  # what was said and heard, marked (T-P2-05-017; tests/test_conversation_memory.py)
         said = len(body.spoken)
         await asyncio.sleep(0.3)
         assert len(body.spoken) == said  # the model stream really stopped: no more sentences

@@ -1,7 +1,7 @@
 # Face models
 
-Approved by Jeff on 13 Dec 2026 ("install opencv and face models: yes"). Only the models and their checks exist so
-far; no face card code (P3-xx) is written.
+Approved by Jeff on 13 Dec 2026 ("install opencv and face models: yes"). The models and their checks, the
+face service (P3-02, below) and the `face-check` development test exist.
 
 - **OpenCV**: `opencv-python-headless==5.1.0.95` (no GUI), installed from the laptop's package feed and listed in
   `pyproject.toml` as the `vision` extra and in `requirements.lock`. numpy stayed at 2.5.4.
@@ -63,3 +63,50 @@ p10 about 0.48; pairwise within a person, median 0.52 and 0.55 (p10 0.24 and 0.2
 p90 0.09, max 0.381; leave one out at 0.363: 822 of 837 right, 2 wrong, 13 unknown. One caution seen while building:
 a random-noise image given a made-up face box scored `max` 0.34 against Jeff's 396 vectors, so the `max` rule over
 hundreds of vectors sits higher by chance than a single comparison; read it beside `mean` and the margin.
+
+## The face service (P3-02, built 13 Dec 2026)
+
+A laptop function: a BGR uint8 image (height x width x 3) in; for each face a box, five landmarks, a quality score and,
+only when the face is big and clear enough, a unit-length 128-float embedding out. It knows nothing about the body.
+Code: `brain/vision/faceservice.py` (interface, checks, quality, `FakeBackend`), `opencvface.py` (YuNet and SFace; image
+decoding that reads the size from the header first), `facesheet.py`; tests: `tests/test_face_service.py`.
+
+    svc = load_service("opencv", data_dir / "models" / "face")      # opencvface.load_service; models checked by verify_folder
+    analysis = svc.analyse(image)       # FaceAnalysis(faces, extra, invalid); bad faces never raise
+    for f in analysis.faces:            # FaceResult: box, landmarks, detect_score, quality, status, reason, embedding
+        f.status                        # "ok" (embedding set), "too_small", "low_quality", "error" (embedding None)
+
+- **Backend.** `FaceBackend` has `detect(image)` and `embed(image, face)`. `[faces] backend` in `config.toml` accepts only
+  `"opencv"`; anything else stops the brain. The InsightFace backend (research licence only) is deferred until Jeff
+  consents to the install.
+- **Detection at more than one size.** YuNet misses or wrongly boxes faces over about 500 px, and shrinking loses small
+  ones. A picture up to 640 px on its long edge (a phone still) gets one full-size pass, as before. A longer one is also
+  searched on copies shrunk to 1,000 and 400 px; the boxes are merged in original pixels (`detect_rows`), and alignment
+  and the embedding use the original pixels. `face-check` uses the same function. On a synthetic drawn face in a
+  4000x3000 picture, 60 to 2,400 px wide, each gave one box within 15% of the true width (not tried on real photos).
+- **Alignment.** SFace's `alignCrop` on the five YuNet landmarks, as `face-check` did; live vectors were shown to match
+  the digiKam seed that way (13 Dec). Do not change it without repeating that check.
+- **Quality** (`brain/limits.py`, all provisional): box width (`FACE_MIN_WIDTH_PX` 60), blur (`FACE_BLUR_MIN` 35, see below), brightness (`FACE_BRIGHTNESS_MIN` 40, `FACE_BRIGHTNESS_MAX` 220), frontal (from
+  the landmarks, `FACE_FRONTAL_MIN` 0.3). The score is the weakest of the four, each scaled so its floor is 0.5. Below a
+  floor: status `too_small` or `low_quality` and no embedding. `face-check` keeps its own 40 px (`FACE_MIN_SIZE_PX`).
+- **Blur and noise.** The face is area-averaged to 112x112, smoothed 3x3, and the Laplacian variance has the share
+  due to estimated pixel noise (estimated on the face's own pixels) subtracted. Synthetic drawn faces, 60 to 900 px, noise standard deviation 0 to 12:
+  heavily blurred (Gaussian, width/35) at most 5, sharp at least 68, mildly soft (width/150) at least 59. The floor
+  of 35 is provisional: real faces have not been measured. Pure pixel noise counts as no detail.
+- **Untrusted numbers.** Detections with a box outside the image, non-finite or far-off landmarks or a score outside 0 to 1
+  are dropped and counted (`invalid`); more than `FACES_PER_IMAGE_MAX` (20) faces are cut, most confident first, and
+  counted (`extra`). An embedding that is not finite, empty or the wrong length gives status `error`.
+- **Timing, 13 Dec, this laptop's CPU, 640x480:** detection plus one face's alignment and embedding, median 10.7 ms,
+  worst 12.4 ms (limit `FACE_EMBED_MEDIAN_MAX_MS` 100). A 10-degree turn of the picture keeps cosine 0.9986.
+- **Not measured yet:** the blur and brightness floors on real faces, and "19 of 20 faces found". Both need Jeff's photos.
+- Writes nothing, no network, no pixel or vector in an error message.
+
+### face-sheet (Jeff runs this; it was not run on any real photo)
+
+    .\.venv\Scripts\python -m brain face-sheet --folder C:\path\to\some\photos
+
+Reads the JPEG and PNG files in the folder in place (never changes them; links, other files and files over
+`FACE_IMAGE_FILE_MAX_BYTES` are skipped; at most `FACE_SHEET_MAX_IMAGES` 200). Prints one line per picture (faces, status,
+box size, blur, light, frontal, quality) and writes ONE `contact_sheet.jpg` with the boxes drawn on (green: would be
+embedded, orange: too small, red: below the quality floor) into a new folder `data/face_sheet_<time>/`. The sheet shows
+real faces: look at it, then delete that folder. Nothing is sent anywhere, no model call, no embedding is written.

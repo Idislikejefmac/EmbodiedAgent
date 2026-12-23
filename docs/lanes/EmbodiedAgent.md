@@ -4,81 +4,59 @@ Written as in [`../LANE_RULES.md`](../LANE_RULES.md) section 3.
 
 ## 1. Written
 
-13 Dec 2026 13:50, lane `EmbodiedAgent`, history about 180k. Branch `main` at `768e381` (pushed); about 29 files
-changed since (section 5). Window colour: purple (remind Jeff: "Type: /color purple"). Model: Opus.
+23 Dec 2026 12:18, lane `EmbodiedAgent`, history about 140k. Branch `main` at `ada4958`; much uncommitted (section 5).
+Window colour: purple ("Type: /color purple"). Session name: "Embodied Agent".
 
 ## 2. Read first
 
-- STATUS.md "Now" (loaded): the 13 Dec entries on the camera switch, the front-camera capture-check, and face-check.
-- [`../faces.md`](../faces.md): face models, `face-check`, the max-rule caution.
-- [`../questions.html`](../questions.html): nothing waiting; today's answers are at the top of "Already answered".
+- STATUS.md "Now" (loaded): the 23 Dec entries.
+- [`../questions.html`](../questions.html): 11 questions waiting.
+- Only if the work calls for it: `../audits/2026-12-23-fitness.md` (priorities), `-talk-review.md`, `-review.md`.
 
 ## 3. Current work
 
-The face test (`face-check`) is done on the phone (results in STATUS). Jeff left at about 13:50. Next, when he is
-back, in this order:
-1. Done 13 Dec 14:25: Syd was not in the third run and it was not Sushi (Jeff), so the max rule named the wrong
-   person; recorded in STATUS.
-2. Committed and pushed as `131ac84` (Jeff: "commit the work since 12:30").
-3. Done 13 Dec 15:45 (STATUS, plan P1-01). Was: P1-01 sign-off: the back-camera `capture-check` (`--body phone --seconds 300 --rate 1 --wait 300`, Camera screen on
-   back, phone turned once). Pass: every capture a still, capture-to-ready p50 < 150 ms, p95 < 250 ms, tracking ok.
-   Then record in STATUS and the plan's P1-01.
-4. P3-01 DONE 13 Dec 17:10 (built, Fable-reviewed, fixed, full pytest green; STATUS). Next P3-02, P3-03, P3-04. Jeff answered "faces next", "face key: passphrase", "people rules: as recommended", "home: Arizona, USA" (all in questions.html). Face cards P3-01 to P3-04 (Jeff: "faces may start before G2"), built on face-check's findings: P3-04 should use
-   the mean or top-5 score with a margin, not the max alone.
+`talk` and its follow-ups are built, reviewed and fixed. Nothing is in hand. Next step is Jeff's: a free phone try
+(`.\start-companion.ps1 <ip:port>`, phone on Wireless debugging), then the paid test (API key,
+`[models] allow_live_calls = true`), then `face-sheet` on his photos before P3-03.
 
 ## 4. Running or in flight
 
-Nothing running. The third face-check run finished at about 13:51: 84 stills, 55 faces, 46 checked (9 too small),
-named Jeff 42, Syd 2 (wrong: Syd was not there), unknown 2; the three rules agreed on 43 of 46. Port 8765 is free.
+Nothing running.
 
-## 5. Uncommitted changes (since 768e381)
+## 5. Uncommitted changes (since ada4958)
 
-- Front/back camera switch (Opus subagent): Kotlin `CameraActivity.kt`, `CameraHub.kt`, `Capture.kt`, `BrainLink.kt`,
-  `Limits.kt`, `CaptureTest.kt`; brain `body/types.py`, `link.py`, `sim.py`, `vision/capturecheck.py`; protocol
-  `v0.md` 4.6, schema, `tools/gen_hostile_corpus.py`, regenerated corpus; tests capture link and check,
-  `test_hardening_batch2.py`; chaos manifest; README, `adding_a_body.md`, plan note under P1-01.
-- UI fixes (Sonnet subagent): `MainActivity.kt` (Talk 112 dp, `Limits.TALK_BUTTON_HEIGHT_DP`; Camera under Save and
-  connect), `CameraActivity.kt` (Stop camera; closes when the link drops), `CaptureTest.kt`, README Camera paragraph.
-- face-check (Opus subagent): `brain/vision/facecheck.py`, `brain/__main__.py`, `brain/limits.py` (8 limits),
-  `tests/test_face_check.py`, chaos manifest, `docs/faces.md`.
-- Mine: chaos manifest entries and exemption for `brain/vision/facemodel.py`; STATUS, questions.html,
-  testing/DECISIONS.md (digiKam full copy), this file.
-- Not in git (data/): `data/digikam_source/` (whole databases, read-only), `data/faces/digikam_seed/`,
-  `data/models/face/`.
+Everything in `git status`: P3-02 (13 Dec), the 23 Dec audits, `talk`, start script, prompt v1, face fixes, spend and
+history fixes, docs. All of it is this lane's.
 
-## 6. Decisions (13 Dec, Jeff's words; all in questions.html "Already answered")
+## 6. Decisions (23 Dec, Jeff's words)
 
-"install opencv and face models: yes"; "faces may start before G2"; "commit" (done as 768e381); "Please copy the
-entirety of the database files into the local project"; "Anything in the c:\jeffsource root will be removed long before
-this laptop needs to be returned."; "camera switch: front by default" (desk now; later "it will be the rear camera,
-as I walk around"); "face test: yes"; UI: "That's better"; "yes, that was Syd" (first face-check run).
-Subagent choices (not Jeff's): ARCore front session; `payload.camera` required, front stills carry no pose or
-tracking keys; old messages without `camera` refused.
+"talk: build it, and automatically proceed to the next item as is appropriate". "The Roomba isn't the most important
+thing that we're looking at at the moment." Parts for the sled are listed in questions.html "Already answered";
+no go-ahead for the sled. Later: "turn live calls on" and "commit" (both done; committed and pushed).
+Section 5 is now empty of uncommitted work.
 
 ## 7. Pending work
 
-1. Section 3, items 1 to 4.
-2. The pairing record ("paired by adb"; refusal later).
-3. Full pytest (not run since before P1-01; many targeted runs since). Full chaos not run.
-4. Small gaps the face-check subagent left: `face-check` not in README's command list, not in
-   `tests/test_port_in_use.py`'s list; its chaos card tag is P3-02 (assumed).
-5. Still owed: Syd hint check (later); paid "10 real replies" and G1's live items (when Jeff turns on paid calls).
+1. Section 3.
+2. P3-03 (Opus subagent, Fable review; passphrase and consent are Jeff's at the console), then P3-04 (mean or top-5
+   with a margin) and a face-only "in view" line.
+3. L4 before P1-02 approves pictures; L5, L7 in the talk review. Pairing record. `CLAUDE.md`'s document map still
+   names `system_v0.md` (v1 is the prompt now).
+4. Owed: Syd hint check; paid "10 real replies" and G1 live items; Jeff to read `privacy.md` and `licences.md`.
 
 ## 8. Open questions
 
-None.
+All in `questions.html`, each with the line to type.
 
 ## 9. Checks
 
-Each subagent ran its targeted tests (all passed except the known order-dependent `test_e1b_...` once, in a batch),
-mypy clean (99 files), quick chaos PASS (38 s, over its 30 s budget as before), Android unit tests, both lints and the
-debug build passed (installed on the phone 13:25). Full pytest and full chaos not run. On the phone: front-camera
-capture-check 253 of 253 after the screen opened, p50 52 ms, p95 72 ms; three face-check runs (STATUS).
+After the last code change: full pytest 3,575 passed, 0 failed, 8 skipped, 29 deselected, 2 xfailed; mypy clean (103
+files); quick chaos PASS (44 s). Full chaos, Android builds: not run (no Kotlin change). Not tried: `talk` or the
+start script on the phone, any real model call, the face fixes on real photos.
 
 ## 10. Only this session knows
 
-- Phone: Wireless debugging at 192.168.1.121:42707; adb is at `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`
-  (not on PATH in PowerShell). Run `adb reverse tcp:8765 tcp:8765` before a check. The app reconnects by itself
-  when a new check starts listening.
-- To run checks back to back, wait for the previous python process to exit, then start the next (port 8765).
-- PowerShell `git commit -F -` with a here-string as an argument fails (pathspec); use `-m @'...'@`.
+- Phone: Wireless debugging port changes each time. adb is at `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`.
+- capture-check's clock starts when the phone connects, not when the command starts.
+- Commits: `git commit -F -` with a bash heredoc works from the Bash tool.
+- `test_tts_audit` cancel timing failed once on 23 Dec (-0.5 ms), passed since.

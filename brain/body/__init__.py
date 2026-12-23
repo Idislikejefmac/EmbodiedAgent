@@ -6,7 +6,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ..config import BODY_KINDS, Config, as_config
+from .. import obs
+from ..config import BODY_KINDS, Config, as_config, is_loopback
 from .base import (INTERFACE_VERSION, Body, BodyBusy, BodyError, BodyTimeout, BodyUnavailable, NotSupported,
                    NotYetImplemented)
 from .streams import BodyStream
@@ -41,6 +42,10 @@ def create_body(kind: str, config: Config | Mapping[str, Any], *, token: bytes |
 
         if token is None:
             raise ValueError("the phone body needs the link token")
+        if not is_loopback(str(options.get("host", cfg.network.host))):
+            obs.emit("startup.refused", "non-loopback listen address", reason="not_loopback")
+            raise ValueError(f"refusing to listen on {options.get('host', cfg.network.host)}: only this computer's own "
+                             "address is allowed (config.toml [network] host = \"127.0.0.1\"); the link is unencrypted")
         options.setdefault("host", cfg.network.host)
         options.setdefault("port", cfg.network.port)
         return PhoneBody(token=token, **options)

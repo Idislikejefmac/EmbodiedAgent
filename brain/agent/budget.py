@@ -285,13 +285,18 @@ class SpendGuard:
                  headroom_usd=round(self.headroom(), 6), requests_this_hour=self.counters.requests_this_hour)
         return r
 
-    def settle(self, reservation: Reservation, usage: Usage | None) -> tuple[float, str | None]:
+    def settle(self, reservation: Reservation, usage: Usage | None, *,
+               failed: bool = False) -> tuple[float, str | None]:
         """Replace the reservation with the real cost (`usage` None: nothing was billed as far as is known).
+        `failed`: the request was sent but gave no usable reply, so what it was billed is unknown: at least the
+        reserved worst case is charged (a cap errs high, never at zero).
         Returns (cost in USD, a spoken warning line the first time a cap passes BUDGET_WARN_FRACTION, or None).
         Never raises."""
         self.reserved.pop(reservation.rid, None)
         price = self.prices.models.get(reservation.model)
         cost = usage_cost(price, usage) if price is not None and usage is not None else 0.0
+        if failed:
+            cost = max(cost, reservation.usd)
         c = self.counters
         c.session += cost
         c.daily += cost
@@ -312,7 +317,7 @@ class SpendGuard:
                  usd=round(cost, 8), session_usd=round(c.session, 6), today_usd=round(c.daily, 6),
                  total_usd=round(c.hard_stop, 6), in_tok=usage.input_tok if usage else 0,
                  out_tok=usage.output_tok if usage else 0, cache_read_tok=usage.cache_read_tok if usage else 0,
-                 cache_write_tok=usage.cache_write_tok if usage else 0)
+                 cache_write_tok=usage.cache_write_tok if usage else 0, estimated=failed)
         return cost, warning
 
     def summary(self) -> str:

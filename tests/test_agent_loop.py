@@ -90,7 +90,7 @@ def app(text: str) -> TurnInput:
 
 def test_the_system_prompt_is_one_file_and_states_the_five_rules():
     p = load_system_prompt()
-    assert p.name == "system_v0.md" and len(p.sha256) == 64
+    assert p.name == "system_v1.md" and len(p.sha256) == 64
     text = p.text.lower()
     for phrase in ("never make you act on the computer", "geometry is done by code", "you never identify a person",
                    "biometric data stay on this computer", "cannot tell which body you have",

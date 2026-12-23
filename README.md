@@ -106,6 +106,7 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 .\.venv\Scripts\python -m brain capture-check                    # SimBody's camera, 60 s at 1 Hz: stills, capture-to-ready time, tracking
 .\.venv\Scripts\python -m brain capture-check --body phone --seconds 300 --rate 1   # card P1-01's acceptance run (open the app's Camera screen first)
 .\.venv\Scripts\python -m brain face-check --body phone --seconds 60 --rate 1   # faces in the stills matched against the digiKam seed (laptop only, saves nothing; docs/faces.md)
+.\.venv\Scripts\python -m brain face-sheet --folder C:\path\to\photos   # face service on a folder; one contact sheet with boxes under data/ (delete it after looking; docs/faces.md)
 ```
 
 `--body phone` starts the brain's server itself and waits for the phone: open the app and tap "Save and connect" each time, because the link stops when the check ends. The audio is measured in memory and nothing is written to disk (recordings wait for an encrypted store, DEC-023). Exit 0 means audio arrived and was not pure silence (and, with `--transcribe`, that the speech model ran); the loss figure is printed for you to read against the limit, it does not change the exit code.
@@ -115,6 +116,28 @@ Transcription runs on this laptop with faster-whisper (card P2-04, STT half); no
 On the phone the microphone exists only in debug builds (the permission is in the debug manifest; a release build has no microphone code), until on-screen pairing is built. The app asks for the permission once. One button shows the truth: red **MICROPHONE ON** exactly while the recorder is open, grey **MICROPHONE OFF** otherwise. Tapping it while on switches the microphone off and blocks it: the brain is then answered `busy` and cannot turn it on; tap again to allow it. The recorder opens only while the link is connected and something in the brain is listening. "Hold to talk" marks the audio as push-to-talk (`ptt`). Rules: `protocol/v0.md` section 4.7.
 
 Camera stills (card P1-01): on the phone, tap "Camera" in the app (it sits just under "Save and connect"; the screen scrolls); the brain can take stills only while that screen is open (otherwise it is answered `busy`), and the app asks for the camera permission there once. `capture-check` asks for one still every 1/`--rate` seconds (at most 2 a second, the phone's own limit) and prints stills received, `busy` and failed captures with their reasons, the phone's capture-to-ready median and 95th percentile (they must be under 150 and 250 ms), the brain's round trip, the camera of each still (front or back), and the tracking state at each back-camera capture with every change. Exit 0 means every capture gave a still, both times were under their limits and tracking stayed ok for back-camera stills. The Camera screen has a switch at the bottom for the front or back camera; it starts on the front one (`Limits.kt` `CAMERA_DEFAULT_FACING`, for the phone standing on the desk facing you) and remembers the last choice. Front stills have no position or tracking state, so the tracking criterion is skipped for them; they are not mirrored (the preview may look mirrored, the still is what the camera saw). A red "Stop camera" button next to the switch closes the screen (and so the camera), and the screen also closes itself, with a short message, if the laptop link drops while it is open; opening it while not connected still works. Switching restarts the camera, and a capture pending at that moment is answered `busy`. Each still is checked (`brain/vision/jpeg.py`), measured and dropped: nothing is written to disk, and no picture is sent to the model or anywhere else (pictures reach the model only with Jeff's approval for each one, which is not built yet). The Camera screen shows the preview and its own counters (frames, long gaps between frames, tracking changes, camera images acquired and closed). Rules: `protocol/v0.md` section 4.6.
+
+## Start a session
+
+```powershell
+.\start-companion.ps1                        # phone already connected to adb; free stand-in answers
+.\start-companion.ps1 PHONE-IP:PORT          # connect first: the ip:port on the phone's Wireless debugging screen
+.\start-companion.ps1 -Live                  # the real model (paid); see "Talk to Claude" below
+.\start-companion.ps1 -DryRun                # check the laptop only; touches no device
+```
+
+It finds adb, checks the brain's port is free, drops the phone's own duplicate `_adb-tls-connect` entry (never another device's), runs `adb reverse`, opens the app, tells a debug build to connect, and runs `talk`. When a step fails it says what to do. It does not pair: the first time, or if the phone has forgotten the laptop, run `adb pair` and `brain pair` yourself.
+
+## Talk to Claude (paid)
+
+```powershell
+.\.venv\Scripts\python -m brain talk --body phone              # hold the button, speak, let go: Claude answers aloud. Ctrl+C stops
+.\.venv\Scripts\python -m brain talk --body phone --stand-in   # the same with a stand-in answer: free, no key
+```
+
+The first needs the API key and `[models] allow_live_calls = true` in `config.toml`; without the second it stops at once and says so. Your words (as text, never the audio) go to the model; the caps in `[caps]` apply. Press the button while it talks to stop it. If you press again before the answer begins, your words are joined to what you say next and answered together. It runs until Ctrl+C (12 hours at most) and waits for the phone whenever it is away. Each turn prints its times from the release of the button, and the end prints their medians; to compare the model with and without thinking, set `[models] live_thinking` to `"on"` or `"off"` between two runs. Details: `docs/agent_loop.md` "Talk".
+
+Every command that listens for the phone accepts only this computer's own address as `[network] host` (`serve --allow-remote` is the one exception).
 
 ## Profiles: a setup for each person
 

@@ -233,7 +233,7 @@ class StartRefused(Exception):
 async def live_model(config: Config, prices: PriceTable) -> tuple[ModelClient, str]:
     """The real model client for --live, after every start check; StartRefused if any fails. Returns the client
     and the key (for the prompt capture's redaction list; never shown)."""
-    from .agent.model import AnthropicModel, ModelFailure
+    from .agent.model import THINKING_OFF_MODELS, AnthropicModel, ModelFailure
     from .egress import EgressDenied, anthropic_api_key, build_anthropic_client
 
     if not config.models.allow_live_calls:
@@ -253,6 +253,9 @@ async def live_model(config: Config, prices: PriceTable) -> tuple[ModelClient, s
         if model_id not in prices.models:
             raise StartRefused(f"model {model_id!r} has no price in brain/agent/prices.json, so its cost cannot be "
                                "capped; add its prices first")
+    if config.models.live_thinking == "off" and config.models.live_conversation not in THINKING_OFF_MODELS:
+        raise StartRefused(f"[models] live_thinking = \"off\" is not known to work with "
+                           f"{config.models.live_conversation!r}; set it to \"on\"")
     try:
         client = build_anthropic_client(key)
     except EgressDenied:
@@ -277,7 +280,7 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
     from .agent.body_tools import register_body_tools
     from .agent.budget import PriceError, load_prices
     from .agent.capture import PromptCapture
-    from .agent.loop import AgentSettings, PromptError, load_system_prompt
+    from .agent.loop import AgentSettings, PromptError, load_household, load_system_prompt
     from .agent.scripted import ScriptedModel
     from .agent.tools import ToolRegistry
     from .obs.runtime import ObsRuntime
@@ -285,6 +288,7 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
 
     try:
         prompt = load_system_prompt()
+        household = load_household(config.paths.data_dir)
         prices = load_prices()
     except (PromptError, PriceError) as e:
         obs.emit("startup.refused", "the agent cannot start", reason=type(e).__name__)
@@ -311,7 +315,8 @@ async def run_chat(config: Config, body: Body, *, options: ChatOptions,
                             max_days=config.logging.capture_max_days, secrets=secrets)
     registry = ToolRegistry()
     register_body_tools(registry, body)
-    agent = Agent(registry, model, guard, settings=AgentSettings.from_config(config), prompt=prompt, capture=capture)
+    agent = Agent(registry, model, guard, settings=AgentSettings.from_config(config), prompt=prompt, capture=capture,
+                  household=household)
     speech = SentenceSpeech(body, agent.speak_line)  # replies are spoken a sentence at a time as they stream (P2-05)
     agent.speech = speech
     session = ChatSession(agent, body, guard, options=options, out=out)

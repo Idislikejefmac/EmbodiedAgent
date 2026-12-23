@@ -194,6 +194,7 @@ CONSOLE_MAX_CHARS = 2_000  # one typed console line or body text turn; longer in
 HISTORY_TURNS_MAX = 20  # finished turns kept in the model's context (oldest dropped first).
 POKE_MIN_INTERVAL_S = 3.0  # at most one Poke turn this often; the rest are dropped and counted (doc 10 PokeGate).
 SYSTEM_PROMPT_MAX_BYTES = 16 * 1024  # the system prompt file; larger, empty or missing refuses to start (T-P0-07-032).
+HOUSEHOLD_FILE_MAX_BYTES = 4 * 1024  # <data dir>/household.txt, the owner's notes about the home; larger refuses to start.
 PRICE_TABLE_MAX_BYTES = 16 * 1024  # brain/agent/prices.json, checked before it is parsed.
 PRICE_TABLE_MAX_AGE_DAYS = 60  # a price table verified longer ago than this is used with a warning (Jeff, P0-07).
 BUDGET_WARN_FRACTION = 0.8  # a spend cap this full gives one warning (event and a spoken line).
@@ -208,6 +209,11 @@ PROFILE_NAME_MAX_CHARS = 32  # a profile name: a letter, then letters, digits, _
 PROFILE_PORT_FIRST = 8766  # `profile create` picks the first port from here that no other profile (or the root config) uses.
 PROFILES_MAX = 100  # profiles listed or scanned for ports; more folders than this are ignored (a bound, not a goal).
 MIC_CHECK_MAX_S = 600  # `mic-check --seconds`: the card's acceptance run is 5 minutes; twice that is the most.
+TALK_MAX_S = 12 * 3600  # `talk` stops by itself after this long, so a forgotten one does not run for days.
+TALK_RETRY_S = 2.0  # `talk`: wait before opening the microphone again after the body refused it or ended it.
+TALK_STOP_WAIT_S = 10.0  # `talk` when stopped: the most it waits for a decode or a reply already under way to end.
+TALK_CHUNK_FAILURES_MAX = 25  # `talk`: microphone chunks failing in a row (2 s of 80 ms chunks) before it gives up.
+TALK_TIMINGS_KEPT = 500  # turns whose times `talk` keeps for its summary at the end.
 MIC_CHECK_SILENT_PEAK = 2  # a listen whose loudest sample (s16 units) is at most this heard only digital silence.
 # ---- A.6 speech to text, local engine (P2-04 STT half; docs/stt.md). Provisional unless marked Appendix A. -------
 AUDIO_IN_RATE_HZ = 16_000  # the STT gate takes ONLY 16 kHz mono s16le (Appendix A.5; the wire allows 8 to 192 kHz).
@@ -270,6 +276,34 @@ FACE_SEED_FILE_MAX_BYTES = 16 * 1024**2  # one seed file in data/faces/digikam_s
 FACE_SEED_PEOPLE_MAX = 10  # people in the seed manifest (the extractor's own cap).
 FACE_SEED_VECTORS_MAX = 20_000  # vectors for one person (the extractor's own cap).
 FACE_CHECK_MAX_S = 1_800  # `face-check --seconds`.
+# The face service (P3-02, docs/faces.md "The face service"). Quality values are provisional until Jeff's contact sheet
+# (`face-sheet`) shows real numbers; the blur floor in particular is the doc 30 starting value.
+FACE_MIN_WIDTH_PX = 60  # a face box narrower than this is "too_small": no embedding (plan P3-02 step 5; face-check keeps its own 40).
+FACE_BLUR_MIN = 35.0  # noise-corrected Laplacian variance (faceservice.blur_measure); below it "low_quality" (blurred). Provisional:
+#   chosen from synthetic drawn faces only (heavy blur at most 5, sharp at least 68, mildly soft at least 59), to be checked on real faces.
+FACE_BRIGHTNESS_MIN = 40.0  # mean grey level (0 to 255) of the face; darker is "low_quality" (too dark).
+FACE_BRIGHTNESS_MAX = 220.0  # ... and brighter is "low_quality" (washed out).
+FACE_FRONTAL_MIN = 0.3  # how frontal (0 to 1, from the five landmarks) a face must be to be embedded.
+FACE_YAW_OFFSET_MAX_RATIO = 0.5  # nose or mouth off the eye line's middle by this fraction of the eye distance scores frontal 0.
+# YuNet misses or wrongly boxes faces over about 500 px, and shrinking loses small ones, so big pictures get several passes.
+FACE_DETECT_ONE_PASS_EDGE_PX = 640  # a picture no longer than this on its long edge (a phone still) gets one full-size pass.
+FACE_DETECT_COARSE_EDGE_LARGE_PX = 1000  # longer pictures also get a pass on a copy shrunk to this long edge ...
+FACE_DETECT_COARSE_EDGE_SMALL_PX = 400  # ... and one shrunk to this; a copy no smaller than the picture is skipped.
+FACE_DETECT_TRUSTED_MAX_PX = 320  # a box up to this wide in the copy it was found in is preferred over a wider one.
+FACE_MERGE_IOU = 0.4  # two boxes from different passes overlapping this much (intersection over union) are one face.
+FACE_MERGE_CONTAINED = 0.5  # ... as is a box wider than the trusted size with this share of the smaller box inside another.
+FACE_QUALITY_CROP_PX = 112  # side of the grey square the blur is measured on (SFace's own aligned size), so it ignores image size.
+FACE_ROTATION_COS_MIN = 0.95  # a face rotated up to 10 degrees keeps at least this cosine to the upright one (measured 0.9986 at 3, 5 and 10 degrees).
+FACE_ROTATION_TEST_DEG = 10.0  # the rotation that test applies.
+FACE_EMBED_MEDIAN_MAX_MS = 100.0  # median time to find and embed one face in a 640x480 image on the CPU (plan P3-02 step 6).
+FACES_PER_IMAGE_MAX = 20  # faces the service looks at in one image, the most confident first; more are counted only.
+FACE_LANDMARK_MARGIN = 0.5  # a landmark may lie this fraction of the box size outside the box (detectors do this); beyond it the face is dropped.
+FACE_EMBED_NORM_MIN = 1e-3  # an embedding vector shorter than this (before it is made unit length) is refused as empty.
+FACE_IMAGE_FILE_MAX_BYTES = 32 * 1024**2  # one image file given to `face-sheet`; a larger file is skipped unread.
+FACE_IMAGE_MAX_PIXELS = 48_000_000  # width times height read from the file header before decoding (a bomb declares huge sizes).
+FACE_SHEET_MAX_IMAGES = 200  # images `face-sheet` reads from one folder (the card uses 20).
+FACE_SHEET_TILE_PX = 240  # longest edge of one picture on the contact sheet.
+FACE_SHEET_COLUMNS = 5  # pictures a row on the contact sheet.
 
 # Speech to text: vocabulary hints and the per-utterance retry (P2-04 steps 7 and 8, docs/stt.md "Vocabulary hints").
 STT_HINTS_MAX = 50  # hints passed to the engine for one decode (names and places); a longer list is refused, not trimmed.
@@ -298,6 +332,7 @@ TTS_CHECK_TRIES_MAX = 50  # `tts-check --tries`: cancel tries in one run (the ca
 STANDIN_WORDS_MAX_CHARS = 200  # the stand-in reply (`mic-check --reply`) repeats at most this much of what was heard.
 TTS_QUIET_WAIT_S = 30.0  # `mic-check --reply` at its end: the last reply may take this long to be heard before the body closes.
 SIM_SPEECH_CHARS_PER_S = 14.0  # `tts-check --body sim`: the simulated voice's pace (about 150 words a minute).
+TTS_RECENT_REPLIES_KEPT = 4  # replies whose heard sentences can still be asked for (the one playing and those just before).
 TTS_GONE_KEPT = 64  # sentences dropped by cancels whose late playback events are still recognised (oldest forgotten).
 TTS_EARLY_EVENTS_KEPT = 32  # playback events for utterance ids not yet known (the body answered before `say` returned),
 #   kept until their sentence is registered; oldest dropped first.

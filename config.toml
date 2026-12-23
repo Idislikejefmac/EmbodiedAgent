@@ -21,7 +21,11 @@ careful_looking = "claude-sonnet-5-5"
 offline = "claude-opus-5-5"
 # Consent to real, paid model calls (`python -m brain chat --live`, card P0-07). While false, the live loop
 # refuses to start; the scripted model needs no consent and spends nothing. Spend is capped by [caps] below.
-allow_live_calls = false
+allow_live_calls = true
+# May the live conversation model think before it answers? "on": the model's own default (it decides, at low effort).
+# "off": it never does, so its first word may come sooner; it may also reason aloud in the reply more often. For
+# comparing the two (the `talk` timing lines). Not used for careful_looking, whose model refuses "off".
+live_thinking = "on"
 
 [caps]
 # Interim caps from docs/cost-estimate.md (DEC-068, answered by Jeff 13 Nov 2026). Enforced from card P0-07
@@ -67,3 +71,7 @@ device = "auto"             # "cpu"; "auto" (the GPU only if a one-time self-tes
 compute_type = "float16"    # about 330 ms release to text; chosen by Jeff on 6 Dec after the P2-04 trial. Allowed: "int8" (becomes int8_float16 on the GPU), "float32", "int8_float16", "float16" (GPU only; int8 on the CPU)
 cpu_threads = 0             # 0 = automatic; 1 to 32
 model_dir = "data/models/stt"   # inside this project (an absolute folder is allowed inside the project or your user profile)
+
+[faces]
+# The face service (card P3-02; docs/faces.md). Local only: no image leaves this laptop.
+backend = "opencv"          # YuNet detection plus SFace embedding. "insightface" (research licence only) is deferred and refused for now
